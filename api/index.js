@@ -15,7 +15,7 @@ const URLS = {
   portal: process.env.PORTAL_DATA_URL || 'https://inhouseworlduk-my.sharepoint.com/personal/opsportal_gto_org_uk/Documents/GTO Portal Data.xlsx',
   tracker: process.env.TRACKER_URL || 'https://inhouseworlduk-my.sharepoint.com/:x:/g/personal/karim_abdelkader_gto_org_uk/IQAGYUtqR1vLSKqP0FlZ6RATAdBiU8BgwfIHE4l4MyEuylk',
   rota: process.env.ROTA_URL || 'https://inhouseworlduk-my.sharepoint.com/:x:/g/personal/hui-fen_inhouseworld_co_uk/IQCsgxuG2GMfQrdxchuLp-g-AUXcRe-tUdm0up6CarphlSA',
-  credits: process.env.CREDITS_URL || 'https://inhouseworlduk-my.sharepoint.com/:x:/g/personal/hui-fen_inhouseworld_co_uk/IQCAIRDbCANzQYGu3vQA99zVAXuw_Brrgq6CWaW3YbmRRCU',
+  credits: process.env.CREDITS_URL || 'https://inhouseworlduk-my.sharepoint.com/:x:/g/personal/hui-fen_inhouseworld_co_uk/IQCtZewkchhCSL_kHnwqKr4pAUvB9PWr1ey7iqJzjQl58eE',
   kb: process.env.KB_URL || 'https://inhouseworlduk-my.sharepoint.com/:x:/g/personal/elsaid_zaki_gto_org_uk/IQDRm5MVVCi3QZPYHMDlHTYTAYohlhdIhvHRb7r5Tgs25gI',
 };
 const AI_KEY = process.env.ANTHROPIC_API_KEY || '';
@@ -1265,7 +1265,7 @@ async function readCreditsFile(b) {
 async function loadCredits() {
   if (creditsMemo && Date.now() - creditsMemo.at < creditsMemo.ttl) return creditsMemo.v;
   let r, b;
-  try { try { b = await book(URLS.credits); } catch (e) { b = await bookByName(/wallet system/i); if (!b) throw e; }
+  try { try { b = await book(URLS.credits); } catch (e) { b = await bookByName(/credit sheet|wallet system/i); if (!b) throw e; }
     try {
       const sheets = ((await g('GET', `${b}/worksheets?$select=name,visibility`)).value || []).filter(x => x.visibility !== 'Hidden').map(x => x.name);
       const sheet = sheets.find(n => n === CREDITS_SHEET) || sheets.find(n => /balance/i.test(n)) || (sheets.length === 1 ? sheets[0] : null);
