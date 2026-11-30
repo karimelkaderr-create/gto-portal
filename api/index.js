@@ -419,6 +419,17 @@ async function doDecide(u, acc, b) {
 }
 async function doCancel(u, b) { const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Request not found.'); if (r.Email !== u.email && r['Submitted By'] !== u.email) deny(); if (!/^Pending/.test(r.Status)) bad('Only pending requests can be cancelled.'); await updateReq(t, r, { Status: 'Cancelled' }); return { ok: true }; }
 async function doRetry(u, acc, b) { if (!['Duty Manager', 'General Manager'].includes(u.role)) deny(); const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r || r.Status !== 'Approved' || r['Written To Tracker'] === 'Yes') bad('Nothing to retry.'); await writeTracker(t, r, acc); return { ok: true }; }
+/* Swap window: shift and day-off swaps are only for NEXT week (Monday to Sunday). Requests close every Sunday at 17:00 Cairo time;
+   after that the week starting the next day is locked and the window reopens on Monday for the week after. */
+function swapWindow(now) {
+  now = now || new Date();
+  const P = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(now).map(x => [x.type, x.value]));
+  const base = new Date(Date.UTC(+P.year, +P.month - 1, +P.day)), dow = base.getUTCDay(), mins = (+P.hour % 24) * 60 + +P.minute;
+  const add = n => { const x = new Date(base); x.setUTCDate(x.getUTCDate() + n - ((dow + 6) % 7)); return x.toISOString().slice(0, 10); }; // n days after this week's Monday
+  const closed = dow === 0 && mins >= 17 * 60;
+  return { open: !closed, from: add(closed ? 14 : 7), to: add(closed ? 20 : 13), cutoff: add(6), lockedFrom: add(7), lockedTo: add(13), opensOn: add(7) };
+}
+const fmtD = k => new Date(k + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 async function doSwap(u, acc, b) {
   const mate = acc.rows.find(r => r.Email === normEmail(b.teammate)); if (!mate || isNo(mate.Active)) bad('Colleague not found.');
   if (mate.Email === u.email) bad('Pick a colleague to swap with.');
@@ -428,6 +439,11 @@ async function doSwap(u, acc, b) {
   if (type === 'Shift swap' && b.myDate !== b.theirDate) bad('A shift swap is for one day. Choose the same date, or use a day-off swap.');
   if (type === 'Day-off swap' && b.myDate === b.theirDate) bad('A day-off swap needs two different days.');
   if (!isKey(b.myDate) || !isKey(b.theirDate)) bad('Pick both days.');
+  if (process.env.SWAP_WINDOW !== 'off') {
+    const w = swapWindow(process.env.SWAP_NOW ? new Date(process.env.SWAP_NOW) : new Date());
+    if (!w.open) bad(`Swap requests for the week of ${fmtD(w.lockedFrom)} are closed (the cut-off was Sunday 5:00 PM). The next window opens on Monday ${fmtD(w.opensOn)} for the week of ${fmtD(w.from)}.`);
+    if (![b.myDate, b.theirDate].every(x => x >= w.from && x <= w.to)) bad(`Swaps are for next week only, ${fmtD(w.from)} to ${fmtD(w.to)}. Requests close on ${fmtD(w.cutoff)} at 5:00 PM.`);
+  }
   const t = await loadSwapsRaw(); if (t.missing) bad('The data file has no Swaps table.');
   const days = [b.myDate, b.theirDate], clash = r => [r['Requester Date'], r['Teammate Date']].some(x => days.includes(x));
   if (t.rows.some(r => r.Status === 'Pending' && r['Requester Email'] === u.email && r['Teammate Email'] === mate.Email && clash(r))) bad('You already sent this colleague a swap for one of these days.');
