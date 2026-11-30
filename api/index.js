@@ -214,7 +214,7 @@ async function loadRequestsRaw() { let t = await table(URLS.portal, T.req);
   t.rows = t.rows.filter(r => r.ID); t.rows.forEach(r => { r.Email = normEmail(r.Email); r['Submitted By'] = normEmail(r['Submitted By']); r['Submitted At'] = tsString(r['Submitted At']); r.dateList = String(r.Dates || '').split(/[,\s]+/).filter(Boolean); }); return t; }
 async function loadSwaps() { return cached('swaps', 15000.0, loadSwapsRaw); }
 async function loadSwapsRaw() { let t; try { t = await table(URLS.portal, T.swap); } catch (e) { return { headers: [], rows: [], missing: true }; }
-  for (const col of ['Type', 'Written To Rota']) if (!t.headers.includes(col)) { try { const b = await book(URLS.portal); await g('POST', `${b}/tables/${T.swap}/columns/add`, { name: col }); t = await table(URLS.portal, T.swap); } catch (e) { console.error('swap column', col, e.message); } } t.rows = t.rows.filter(r => r.ID); t.rows.forEach(r => { r['Requester Email'] = normEmail(r['Requester Email']); r['Teammate Email'] = normEmail(r['Teammate Email']); r['Requester Date'] = toKey(r['Requester Date']); r['Teammate Date'] = toKey(r['Teammate Date']); r['Submitted At'] = tsString(r['Submitted At']); }); return t; }
+  for (const col of ['Type', 'Written To Rota', 'Colleague Response', 'Colleague At']) if (!t.headers.includes(col)) { try { const b = await book(URLS.portal); await g('POST', `${b}/tables/${T.swap}/columns/add`, { name: col }); t = await table(URLS.portal, T.swap); } catch (e) { console.error('swap column', col, e.message); } } t.rows = t.rows.filter(r => r.ID); t.rows.forEach(r => { r['Requester Email'] = normEmail(r['Requester Email']); r['Teammate Email'] = normEmail(r['Teammate Email']); r['Requester Date'] = toKey(r['Requester Date']); r['Teammate Date'] = toKey(r['Teammate Date']); r['Submitted At'] = tsString(r['Submitted At']); }); return t; }
 async function loadTracker() { return cached('tracker', 60000.0, loadTrackerRaw); }
 async function loadTrackerRaw() {
   const t = await table(URLS.tracker, TRACKER_TABLE); const H = t.headers; const col = n => H.find(h => h.toLowerCase() === n.toLowerCase());
@@ -261,8 +261,8 @@ async function caller(req, acc) {
   return { email: me.Email || email, name: me['Full Name'], role: me['Portal Role'], admin: yes(me['Portal Admin']), row: me };
 }
 const isMgr = u => MANAGER_ROLES.includes(u.role);
-// swaps: Duty Managers and above, plus anyone the admin ticks 'Can Approve Swaps' for. Rota edits: admins, the GM, or 'Can Edit Rota'.
-const canApproveSwaps = u => ['Duty Manager', 'General Manager'].includes(u.role) || yes(u.row['Can Approve Swaps']);
+// swaps: only people the admin ticks 'Can Approve Swaps' for (after the colleague has accepted). Rota edits: admins, the GM, or 'Can Edit Rota'.
+const canApproveSwaps = u => yes(u.row['Can Approve Swaps']); // only people ticked in Access, not every Duty Manager
 const canEditRota = u => u.admin || u.role === 'General Manager' || yes(u.row['Can Edit Rota']);
 // every name a person goes by in the Leaves Tracker: their current name, plus earlier names kept in 'Previous Name' after a rename
 const nameKeys = p => [...new Set([p && p['Full Name'], ...String((p && p['Previous Name']) || '').split(';')].map(norm).filter(Boolean))];
@@ -287,6 +287,7 @@ async function readData(u, acc, parts) {
   if (want('attendance')) jobs.push(safe('Log-ins', loadAttendance().then(t => { t.rows = seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || (u.role === 'Team Leader' && team.has(r.Email))); out.attendance = t; })));
   if (want('requests')) jobs.push(safe('Leave requests', loadRequests().then(t => { t.rows = seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || r['Submitted By'] === u.email || (u.role === 'Team Leader' && team.has(r.Email))); out.requests = t; })));
   if (want('swaps')) jobs.push(safe('Swaps', loadSwaps().then(t => { t.rows = (seesAll(u) || canApproveSwaps(u)) ? t.rows : t.rows.filter(r => [r['Requester Email'], r['Teammate Email']].includes(u.email) || (u.role === 'Team Leader' && (team.has(r['Requester Email']) || team.has(r['Teammate Email'])))); out.swaps = t; })));
+  if (want('aux')) jobs.push(safe('Aux outages', loadAux().then(t => { out.aux = { rows: (seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || (u.role === 'Team Leader' && team.has(r.Email)))).map(r => ({ ID: r.ID, Email: r.Email, Name: r.Name, Date: r['Shift Date'], Reason: r.Reason, From: r.From, To: r.To, Minutes: r.Minutes, Note: r.Note, 'Logged By Name': r['Logged By Name'], 'Logged By': r['Logged By'] })) }; })));
   if (want('tracker')) jobs.push(safe('Leaves Tracker', loadTracker().then(t => {
     const mine = new Set([norm(u.name), ...nameKeys(u.row)]);
     const items = isMgr(u) ? t.items : t.items.map(x => mine.has(x.n) ? x : { _i: -1, name: '', n: '', date: x.date, role: x.role, type: '', status: x.approved ? 'Approved' : x.status ? 'Other' : '', by: '', comment: '', approved: x.approved, pending: x.pending, cancelled: x.cancelled });
@@ -428,15 +429,66 @@ async function doSwap(u, acc, b) {
   if (type === 'Day-off swap' && b.myDate === b.theirDate) bad('A day-off swap needs two different days.');
   if (!isKey(b.myDate) || !isKey(b.theirDate)) bad('Pick both days.');
   const t = await loadSwapsRaw(); if (t.missing) bad('The data file has no Swaps table.');
-  if (t.rows.some(r => r.Status === 'Pending' && [r['Requester Email'], r['Teammate Email']].some(e => [u.email, mate.Email].includes(e)) && [r['Requester Date'], r['Teammate Date']].some(x => [b.myDate, b.theirDate].includes(x)))) bad('There is already a pending swap on one of these days.');
-  const row = { ID: uid('S'), 'Submitted At': new Date().toISOString(), 'Requester Email': u.email, 'Requester Name': u.name, 'Requester Date': b.myDate, 'Requester Shift': String(b.myShift || '').slice(0, 80), 'Teammate Email': mate.Email, 'Teammate Name': mate['Full Name'], 'Teammate Date': b.theirDate, 'Teammate Shift': String(b.theirShift || '').slice(0, 80), Reason: String(b.reason || '').slice(0, 300), Status: 'Pending', Type: type };
+  const days = [b.myDate, b.theirDate], clash = r => [r['Requester Date'], r['Teammate Date']].some(x => days.includes(x));
+  if (t.rows.some(r => r.Status === 'Pending' && r['Requester Email'] === u.email && r['Teammate Email'] === mate.Email && clash(r))) bad('You already sent this colleague a swap for one of these days.');
+  // once a colleague has accepted, those days are taken: anyone else asking for them has to pick other days
+  if (t.rows.some(r => r.Status === 'Pending' && swapAccepted(r) && clash(r) && [r['Requester Email'], r['Teammate Email']].some(e => [u.email, mate.Email].includes(e)))) bad('One of these days is already part of an accepted swap.');
+  const row = { ID: uid('S'), 'Submitted At': new Date().toISOString(), 'Requester Email': u.email, 'Requester Name': u.name, 'Requester Date': b.myDate, 'Requester Shift': String(b.myShift || '').slice(0, 80), 'Teammate Email': mate.Email, 'Teammate Name': mate['Full Name'], 'Teammate Date': b.theirDate, 'Teammate Shift': String(b.theirShift || '').slice(0, 80), Reason: String(b.reason || '').slice(0, 300), Status: 'Pending', Type: type, 'Colleague Response': 'Pending' };
   await addRow(URLS.portal, T.swap, rowFor(t.headers, row));
   return { ok: true };
+}
+// rows made before the colleague step have no response: treat them as already accepted so nothing gets stuck
+const swapAccepted = r => !r['Colleague Response'] || r['Colleague Response'] === 'Accepted';
+const ALREADY = 'Already Swapped with another agent';
+/* ---------------- Aux outage: a Team Leader or above records time lost to power, internet or a system fault ---------------- */
+const AUX_HEADERS = ['ID', 'Logged At', 'Email', 'Name', 'Shift Date', 'Reason', 'From', 'To', 'Minutes', 'Note', 'Logged By', 'Logged By Name'];
+const AUX_REASONS = ['Power cut', 'Internet', 'System issue', 'Other'];
+async function loadAux() { return cached('aux', 15000.0, async () => { await ensureTable(URLS.portal, 'Aux Outages', 'tblAuxOutages', AUX_HEADERS); const t = await table(URLS.portal, 'tblAuxOutages'); t.rows = t.rows.filter(r => r.ID).map(r => ({ ...r, 'Shift Date': toKey(r['Shift Date']), From: hhmm(r.From), To: hhmm(r.To) })); return t; }); }
+// Excel can hand a typed time back as a fraction of a day
+function hhmm(v) { if (typeof v === 'number' && v >= 0 && v < 1) { const m = Math.round(v * 1440); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); } const m = String(v ?? '').match(/^(\d{1,2}):(\d{2})/); return m ? m[1].padStart(2, '0') + ':' + m[2] : String(v ?? ''); }
+const canLogAux = u => ['Team Leader', 'Duty Manager', 'General Manager'].includes(u.role);
+async function doAux(u, acc, b) {
+  if (!canLogAux(u)) deny('Only Team Leaders and above can record an Aux outage.');
+  const who = acc.rows.find(r => r.Email === normEmail(b.email)); if (!who || isNo(who.Active)) bad('Pick the person.');
+  if (u.role === 'Team Leader' && !teamEmails(u, acc).has(who.Email)) deny('You can only record an outage for your own team.');
+  if (!isKey(b.date)) bad('Pick the date.');
+  const reason = AUX_REASONS.includes(b.reason) ? b.reason : null; if (!reason) bad('Pick a reason.');
+  const tm = x => { const m = String(x || '').match(/^(\d{1,2}):(\d{2})$/); if (!m || +m[1] > 23 || +m[2] > 59) return null; return +m[1] * 60 + +m[2]; };
+  const f = tm(b.from), e = tm(b.to); if (f == null || e == null) bad('Enter the start and end time.'); if (e <= f) bad('The end time must be after the start time.');
+  if (e - f > 720) bad('An outage can be at most 12 hours.');
+  const t = await loadAux(); const p2 = n => String(n).padStart(2, '0'); const hh = n => p2(Math.floor(n / 60)) + ':' + p2(n % 60);
+  if (t.rows.some(r => r.Email === who.Email && r['Shift Date'] === b.date && tm(r.From) < e && f < tm(r.To))) bad('This person already has an outage that overlaps these times.');
+  const row = { ID: uid('A'), 'Logged At': new Date().toISOString(), Email: who.Email, Name: who['Full Name'], 'Shift Date': b.date, Reason: reason, From: hh(f), To: hh(e), Minutes: e - f, Note: String(b.note || '').slice(0, 300), 'Logged By': u.email, 'Logged By Name': u.name };
+  await addRow(URLS.portal, 'tblAuxOutages', rowFor(t.headers, row)); forget('aux'); return { ok: true, row };
+}
+async function doAuxDelete(u, acc, b) {
+  if (!canLogAux(u)) deny(); const t = await loadAux(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Outage not found.');
+  if (u.role === 'Team Leader' && r['Logged By'] !== u.email) deny('You can only remove outages you recorded.');
+  await g('DELETE', `${await book(URLS.portal)}/tables/tblAuxOutages/rows/itemAt(index=${r._i})`); forget('aux'); return { ok: true };
+}
+async function doSwapMate(u, b) {
+  const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.');
+  if (r['Teammate Email'] !== u.email) deny('Only the colleague this swap was sent to can answer it.');
+  if (r.Status !== 'Pending') bad(r.Note === ALREADY ? ALREADY + '.' : 'This swap is no longer open.');
+  if (r['Colleague Response'] && r['Colleague Response'] !== 'Pending') bad('You already answered this swap.');
+  const now = new Date().toISOString(); const days = [r['Requester Date'], r['Teammate Date']];
+  if (!b.ok) { Object.assign(r, { 'Colleague Response': 'Declined', 'Colleague At': now, Status: 'Declined', 'Decided By': u.email, 'Decided At': now, Note: 'Declined by ' + (u.name || u.email) }); await setRow(URLS.portal, T.swap, r._i, t.headers.map(k => r[k] ?? '')); return { ok: true }; }
+  // first to accept wins: every other open swap that touches either person on these days is closed with feedback
+  const mine = r['Requester Email'], mate = r['Teammate Email'], rejected = [];
+  for (const o of t.rows) {
+    if (o.ID === r.ID || o.Status !== 'Pending') continue;
+    if (![o['Requester Email'], o['Teammate Email']].some(e => e === mine || e === mate)) continue;
+    if (![o['Requester Date'], o['Teammate Date']].some(x => days.includes(x))) continue;
+    Object.assign(o, { Status: 'Declined', 'Colleague Response': 'Auto-declined', 'Decided By': 'system', 'Decided At': now, Note: ALREADY }); rejected.push(o);
+  }
+  Object.assign(r, { 'Colleague Response': 'Accepted', 'Colleague At': now }); await setRow(URLS.portal, T.swap, r._i, t.headers.map(k => r[k] ?? ''));
+  for (const o of rejected) await setRow(URLS.portal, T.swap, o._i, t.headers.map(k => o[k] ?? ''));
+  return { ok: true, closed: rejected.length };
 }
 async function doSwapUpdate(u, b, decide) {
   const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.'); if (r.Status !== 'Pending') bad('This swap is no longer pending.');
   let patch;
-  if (decide) { if (!canApproveSwaps(u)) deny('You are not set up to approve swaps. Ask a portal admin.'); if ([r['Requester Email'], r['Teammate Email']].includes(u.email)) deny("You can't approve a swap you're part of."); patch = { Status: b.ok ? 'Approved' : 'Declined', 'Decided By': u.email, 'Decided At': new Date().toISOString(), Note: String(b.note || '').slice(0, 300) }; }
+  if (decide) { if (!canApproveSwaps(u)) deny('You are not set up to approve swaps. Ask a portal admin.'); if ([r['Requester Email'], r['Teammate Email']].includes(u.email)) deny("You can't approve a swap you're part of."); if (!swapAccepted(r)) bad('The colleague has not accepted this swap yet.'); patch = { Status: b.ok ? 'Approved' : 'Declined', 'Decided By': u.email, 'Decided At': new Date().toISOString(), Note: String(b.note || '').slice(0, 300) }; }
   else { if (r['Requester Email'] !== u.email) deny(); patch = { Status: 'Cancelled' }; }
   Object.assign(r, patch); await setRow(URLS.portal, T.swap, r._i, t.headers.map(k => r[k] ?? ''));
   if (decide && b.ok) { const acc = await loadAccessRaw(); const st = await syncSwap(t, r, acc, u.email); return { ok: true, rota: st === 'Yes' ? 'written' : st === 'Test' ? 'test' : 'failed', rotaDetail: /^Failed/.test(st) ? st : undefined }; }
@@ -1249,7 +1301,7 @@ async function doSetting(u, b) {
   return { ok: true, settings: await loadSettings() };
 }
 // tables that hold work done in the portal; test mode puts rows in them, going live removes the rows created since test mode started
-const RESET_TABLES = [[T.req, 'Submitted At', 'leave requests'], [T.swap, 'Submitted At', 'swap requests'], [T.att, 'Timestamp', 'attendance records'], ['tblDisputes', 'Raised At', 'disputes'], ['tblRotaEdits', 'Edited At', 'schedule changes'], ['tblUpdates', 'Posted At', 'updates'], ['tblAskLog', 'Asked At', 'assistant questions'], ['tblCreditLog', 'Viewed At', 'client lookups']];
+const RESET_TABLES = [[T.req, 'Submitted At', 'leave requests'], [T.swap, 'Submitted At', 'swap requests'], ['tblAuxOutages', 'Logged At', 'aux outages'], [T.att, 'Timestamp', 'attendance records'], ['tblDisputes', 'Raised At', 'disputes'], ['tblRotaEdits', 'Edited At', 'schedule changes'], ['tblUpdates', 'Posted At', 'updates'], ['tblAskLog', 'Asked At', 'assistant questions'], ['tblCreditLog', 'Viewed At', 'client lookups']];
 async function doGoLive(u, b) {
   if (!u.admin) deny();
   const st = await loadSettings(); if (!isTestMode(st)) bad('Test mode is not on.');
@@ -1313,6 +1365,9 @@ export default async function handler(req, res) {
       case 'cancel': out = await doCancel(u, b); break;
       case 'retry': out = await doRetry(u, acc, b); break;
       case 'swap': out = await doSwap(u, acc, b); break;
+      case 'swapmate': out = await doSwapMate(u, b); break;
+      case 'aux': out = await doAux(u, acc, b); break;
+      case 'auxdelete': out = await doAuxDelete(u, acc, b); break;
       case 'swapdecide': out = await doSwapUpdate(u, b, true); break;
       case 'swapcancel': out = await doSwapUpdate(u, b, false); break;
       case 'access': out = await doAccess(u, acc, b); break;
@@ -1342,7 +1397,7 @@ export default async function handler(req, res) {
       case 'golive': out = await doGoLive(u, b); break;
       default: throw new HttpError(404, 'Unknown request.');
     }
-    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
+    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(out);
   } catch (e) {

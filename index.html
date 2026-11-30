@@ -809,6 +809,7 @@ class ApiData extends Data {
     if (d.requests) this.cache.req = d.requests;
     if (d.swaps){ const w=d.swaps.rows.filter(r=>r['Written To Rota']==='Yes').map(r=>r.ID).sort().join(','); if (this._wrote!==undefined && w!==this._wrote) this.cache.rota=null; this._wrote=w; this.cache.sw = d.swaps; this.cache.ov = null; }
     if (d.rotaedits){ this.cache.re = d.rotaedits; this.cache.ov = null; }
+    if (d.aux) this.cache.aux = d.aux;
     if (d.tracker) this.cache.tr = d.tracker;
     if (d.balance){ for (const k in d.balance){ const b=d.balance[k]; if (b){ b.start=b.start&&fromKey(b.start); b.allowanceStart=b.allowanceStart&&fromKey(b.allowanceStart); } } this.cache.bal = d.balance; }
     if (d.weeks) this.cache.weeks = d.weeks.map(w=>({ name:w.name, start:fromKey(w.start) }));
@@ -829,6 +830,7 @@ class ApiData extends Data {
       else { let sm=[]; try{ sm=(await this.call('GET','swapmates')).rows||[]; }catch(e){} const have=new Set(acc.map(r=>r.Email)); this._people=[...acc, ...sm.filter(r=>!have.has(r.Email))]; } }
     return this._people; }
   async settings(){ if (!this.cache.settings) await this.load(['settings']); return this.cache.settings; }
+  async aux(force){ if (force || !this.cache.aux) await this.load(['aux']); return this.cache.aux||{rows:[]}; }
   async attendance(force){ if (force || !this.cache.att) await this.load(['attendance']); return this.cache.att; }
   async requests(force){ if (force || !this.cache.req) await this.load(['requests']); return this.cache.req; }
   async swaps(force){ if (force || !this.cache.sw) await this.load(['swaps']); return this.cache.sw; }
@@ -852,6 +854,7 @@ class ApiData extends Data {
   async updateRequest(id, patch){ if (patch.Status==='Cancelled'){ await this.call('POST','cancel',{id}); await this.requests(true); return; } throw new Error('Not supported'); }
   async addSwap(o){ await this.call('POST','swap',{ teammate:o['Teammate Email'], myDate:o['Requester Date'], theirDate:o['Teammate Date'], myShift:o['Requester Shift'], theirShift:o['Teammate Shift'], reason:o.Reason, type:o._type }); await this.swaps(true); }
   async updateSwap(id, patch){ if (patch.Status==='Cancelled') await this.call('POST','swapcancel',{id}); else { const r=await this.call('POST','swapdecide',{ id, ok:patch.Status==='Approved', note:patch.Note }); await this.swaps(true); return r; } await this.swaps(true); }
+  async swapMate(id, ok){ const r=await this.call('POST','swapmate',{ id, ok }); await this.swaps(true); return r; }
   async updateAccess(row){ await this.call('POST','access',{ row }); await this.access(true); }
   async addAccess(row){ const r=await this.call('POST','access',{ row:{...row,_i:undefined} }); await this.access(true); return r; }
 }
@@ -989,7 +992,8 @@ const PAGES = { kb:['Updates','Team updates, promotions and products — with GT
 const creditsMode = () => { const v=String((S.settings||{}).ClientCredits??'Everyone').trim().toLowerCase(); return /^(off|no|0|disabled)/.test(v)?'Off':/lead/.test(v)?'Leads':'Everyone'; };
 const testMode = () => /^(on|yes|true|1)$/i.test(String((S.settings||{}).TestMode??'').trim());
 const creditsOn = u => { const m=creditsMode(); return m==='Everyone' || (m==='Leads' && ['Team Leader','Duty Manager','General Manager','HR'].includes(u.role)); };
-const canSwaps = u => ['Duty Manager','General Manager'].includes(u.role) || yes((u.row||{})['Can Approve Swaps']);
+const canSwaps = u => yes((u.row||{})['Can Approve Swaps']);  // only people ticked in Access
+const swapAccepted = r => !r['Colleague Response'] || r['Colleague Response']==='Accepted';
 const canRota = u => !!u.admin || u.role==='General Manager' || yes((u.row||{})['Can Edit Rota']);
 const hasAppr = u => canSwaps(u) || ['Team Leader','Duty Manager','General Manager'].includes(u.role);
 const initials = n => String(n||'').split(/\s+/).filter(Boolean).slice(0,2).map(x=>x[0].toUpperCase()).join('');
@@ -1206,17 +1210,18 @@ function actState(){ const u=S.me; return S.act = S.act || { sub:'days', team: u
 async function viewActivity(){
   const v=$('#view'); const u=S.me;
   actState();
-  const subs=[['days','Agent days activity'],['status','Current status'],['check','Attendance check'],['report','Hours report']];
+  const subs=[['days','Agent days activity'],['status','Current status'],['check','Attendance check'],['report','Hours report'],['aux','Aux outage']];
   v.innerHTML=`<div class="kb-row" role="tablist" aria-label="Agent activity" style="margin:0 0 14px">${subs.map(([k,l])=>`<button class="pill ${S.act.sub===k?'on':''}" data-sub="${k}" role="tab" aria-selected="${S.act.sub===k}">${l}</button>`).join('')}</div><div id="actbody"></div>`;
   document.querySelectorAll('[data-sub]').forEach(b=>b.onclick=()=>{ S.act.sub=b.dataset.sub; viewActivity(); });
   clearInterval(tickTimer);
-  await S.D.attendance(true);
+  await S.D.attendance(true); await S.D.aux(true);
   const body=$('#actbody');
   if (S.act.sub==='days'){
     body.innerHTML=`<div class="card sec">${DAYHTML}</div>`;
     await breakdown();
   } else if (S.act.sub==='status') await actStatus(body);
   else if (S.act.sub==='check') await actCheck(body);
+  else if (S.act.sub==='aux') await actAux(body);
   else await actReport(body);
 }
 async function liveRefresh(fn){
@@ -1269,6 +1274,8 @@ async function actCheck(body){
       else if (!isToday && k<dkey(new Date())){ r.state='Absent'; r.cls='bad'; r.detail='Never logged in'; r.rank=0; }
       else if (Date.now()>r.start) { r.state='Missing'; r.cls='bad'; r.detail='Not logged in '+(Date.now()-r.start>0?fmtMins((Date.now()-r.start)/6e4)+' after start':''); r.rank=0; }
       else { r.state='Not due yet'; r.cls=''; r.detail='Starts '+r.startLbl; r.rank=3; }
+      const ax=(S.D.cache.aux?S.D.cache.aux.rows:[]).filter(o=>o.Email===r.p.Email&&o.Date===k);
+      if (ax.length){ if (!r.in && (r.state==='Missing'||r.state==='Absent')){ r.state='Aux outage'; r.cls='info'; r.rank=2; } r.detail+=(r.detail?' · ':'')+'Aux outage '+ax.map(o=>o.Reason+' '+o.From+'–'+o.To).join(', '); }
     }
     rows.sort((a,b)=>a.rank-b.rank||a.startMin-b.startMin||a.name.localeCompare(b.name));
     const n=f=>rows.filter(f).length; const miss=rows.filter(r=>r.state==='Missing'||r.state==='Absent');
@@ -1277,6 +1284,31 @@ async function actCheck(body){
     $('#xtab').innerHTML=rows.length?`<table><thead><tr><th>Agent</th><th>Team leader</th><th>Shift</th><th>Status</th><th>Detail</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td class="muted">${esc(r.tl)}</td><td>${esc(r.shift)}</td><td><span class="chip ${r.cls}">${r.state}</span></td><td class="num">${esc(r.detail)}</td></tr>`).join('')}</tbody></table>`:'<p class="muted" style="padding:14px">Nobody is scheduled for this selection.</p>';
   };
   actWire(R,paint); $('#xref').onclick=async()=>{ await S.D.attendance(true); paint(); }; await paint(); liveRefresh(paint);
+}
+async function actAux(body){
+  const u=S.me; const acc=(await teamMembers()).filter(r=>r.Email && !/^n/i.test(String(r.Active||'')) && r['Portal Role']==='Agent');
+  const mine = u.role==='Team Leader' ? acc.filter(r=>r['Manager Email']===u.email) : acc;
+  const today=dkey(new Date()); const reasons=['Power cut','Internet','System issue','Other'];
+  const paint=async()=>{
+    const rows=[...(((await S.D.aux(true))||{}).rows||[])].sort((a,b)=>(b.Date+b.From).localeCompare(a.Date+a.From)).slice(0,60);
+    $('#auxlist').innerHTML = rows.length ? `<table><thead><tr><th>Date</th><th>Agent</th><th>Reason</th><th>Time</th><th>Minutes</th><th>Recorded by</th><th></th></tr></thead><tbody>${rows.map(o=>`<tr><td>${fmtDate(o.Date)}</td><td>${esc(o.Name)}${o.Note?`<div class="muted" style="font-size:12px">${esc(o.Note)}</div>`:''}</td><td><span class="chip info">${esc(o.Reason)}</span></td><td class="num">${esc(o.From)}–${esc(o.To)}</td><td class="num">${esc(o.Minutes)}</td><td class="muted">${esc(o['Logged By Name']||'')}</td><td>${u.role!=='Team Leader'||o['Logged By']===u.email?`<button class="btn sm" data-auxdel="${esc(o.ID)}">Remove</button>`:''}</td></tr>`).join('')}</tbody></table>` : '<p class="muted" style="padding:14px">No Aux outages recorded yet.</p>';
+    document.querySelectorAll('[data-auxdel]').forEach(b=>b.onclick=async()=>{ if(!confirm('Remove this Aux outage?')) return; b.disabled=true; try{ await S.D.call('POST','auxdelete',{id:b.dataset.auxdel}); toast('Aux outage removed'); }catch(e){ alertBox(e); } paint(); });
+  };
+  const canAdd=['Team Leader','Duty Manager','General Manager'].includes(u.role);
+  body.innerHTML=`${canAdd?`<div class="card sec"><h2 style="margin:0 0 4px">Add Aux outage</h2><p class="muted" style="margin:0 0 12px;font-size:13.5px">Use this when someone lost time to something outside their control, like a power cut or an internet problem. It shows in Attendance check and is not counted against them.</p>
+    <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <label style="flex:2;min-width:200px"><span class="muted" style="font-size:12px">Agent</span><select id="axw" class="i">${mine.length?mine.sort((a,b)=>a['Full Name'].localeCompare(b['Full Name'])).map(r=>`<option value="${esc(r.Email)}">${esc(r['Full Name'])}</option>`).join(''):'<option value="">No agents found</option>'}</select></label>
+      <label style="min-width:150px"><span class="muted" style="font-size:12px">Date</span><input id="axd" class="i" type="date" value="${today}"></label>
+      <label style="min-width:150px"><span class="muted" style="font-size:12px">Reason</span><select id="axr" class="i">${reasons.map(r=>`<option>${r}</option>`).join('')}</select></label>
+      <label style="width:110px"><span class="muted" style="font-size:12px">From</span><input id="axf" class="i" type="time"></label>
+      <label style="width:110px"><span class="muted" style="font-size:12px">To</span><input id="axt" class="i" type="time"></label>
+      <label style="flex:3;min-width:220px"><span class="muted" style="font-size:12px">Note (optional)</span><input id="axn" class="i" maxlength="300" placeholder="For example: power cut in the area"></label>
+      <button class="btn primary" id="axgo">Save Aux outage</button></div></div>`:''}
+    <div class="card sec"><h2 style="margin:0 0 8px">Recorded outages</h2><div class="table" id="auxlist"></div></div>`;
+  if (canAdd) $('#axgo').onclick=async()=>{ const b={ email:$('#axw').value, date:$('#axd').value, reason:$('#axr').value, from:$('#axf').value, to:$('#axt').value, note:$('#axn').value.trim() };
+    if (!b.email) return toast('Pick the agent'); if (!b.from||!b.to) return toast('Enter the start and end time');
+    $('#axgo').disabled=true; try{ await S.D.call('POST','aux',b); toast('Aux outage saved'); $('#axf').value=''; $('#axt').value=''; $('#axn').value=''; }catch(e){ alertBox(e); } $('#axgo').disabled=false; paint(); };
+  await paint();
 }
 async function actReport(body){
   const R=S.act; const { acc } = await activityPeople(R);
@@ -1415,7 +1447,7 @@ async function slotMap(){
   return map;
 }
 async function pendingForMe(){ return (await approvalQueue()).length; }
-async function swapQueue(){ if (!canSwaps(S.me)) return []; return (await S.D.swaps()).rows.filter(r=>r.Status==='Pending' && r['Requester Email']!==S.me.email && r['Teammate Email']!==S.me.email); }
+async function swapQueue(){ if (!canSwaps(S.me)) return []; return (await S.D.swaps()).rows.filter(r=>r.Status==='Pending' && swapAccepted(r) && r['Requester Email']!==S.me.email && r['Teammate Email']!==S.me.email); }
 async function approvalQueue(){
   const u=S.me; const reqs=(await S.D.requests()).rows; const acc=(await S.D.access()).rows;
   const mgrOf = e => (acc.find(r=>r.Email===e)||{})['Manager Email'];
@@ -1704,7 +1736,7 @@ async function swapForm(){
     if (!B) return toast('Pick a colleague from the list');
     if (!d1||!d2) return toast('Pick the day'+(mode==='shift'?'':'s'));
     if (mode==='dayoff' && d1===d2) return toast('A day-off swap needs two different days');
-    const sw = (await S.D.swaps(true)).rows; if (sw.some(r=>r.Status==='Pending' && [r['Requester Email'],r['Teammate Email']].includes(u.email) && [r['Requester Date'],r['Teammate Date']].some(x=>[d1,d2].includes(x)))) return toast('You already have a pending swap on one of these days');
+    const sw = (await S.D.swaps(true)).rows; if (sw.some(r=>r.Status==='Pending' && r['Requester Email']===u.email && r['Teammate Email']===B.Email && [r['Requester Date'],r['Teammate Date']].some(x=>[d1,d2].includes(x)))) return toast('You already sent this colleague a swap for one of these days'); if (sw.some(r=>r.Status==='Pending' && swapAccepted(r) && [r['Requester Email'],r['Teammate Email']].some(e=>[u.email,B.Email].includes(e)) && [r['Requester Date'],r['Teammate Date']].some(x=>[d1,d2].includes(x)))) return toast('One of these days is already part of an accepted swap');
     $('#swgo').disabled=true;
     try{
       await S.D.addSwap({ ID:uid('S'), 'Submitted At':new Date().toISOString(), 'Requester Email':u.email, 'Requester Name':u.name, 'Requester Date':d1, 'Requester Shift':(await S.D.shiftFor(u.row,fromKey(d1))).text, 'Teammate Email':B.Email, 'Teammate Name':B['Full Name'], 'Teammate Date':d2, 'Teammate Shift':(await S.D.shiftFor(B,fromKey(d2))).text, Reason:$('#swwhy').value.trim(), Status:'Pending', Type: mode==='dayoff'?'Day-off swap':'Shift swap', _type:mode });
@@ -1721,10 +1753,14 @@ function swapLine(r, me){
 }
 async function paintMySwaps(){
   const u=S.me; const list=(await S.D.swaps()).rows.filter(r=>r['Requester Email']===u.email||r['Teammate Email']===u.email).reverse();
-  $('#swmine').innerHTML = list.length ? list.map(r=>`<div class="req ${r.Status==='Declined'?'flag':''}" style="padding:12px 14px"><div class="row"><b style="font-weight:600">${r['Requester Email']===u.email?'With '+esc(r['Teammate Name']):'Requested by '+esc(r['Requester Name'])}</b><span class="spacer"></span>${statusChip(r.Status)}</div>
-    <div class="muted" style="margin-top:4px;font-size:13.5px">${swapLine(r,u.email)}</div>${r.Note?`<div class="muted" style="font-size:13px;margin-top:4px">Duty Manager: ${esc(r.Note)}</div>`:''}
-    ${r.Status==='Pending'&&r['Requester Email']===u.email?`<div style="margin-top:8px"><button class="btn sm" data-swcancel="${r.ID}">Cancel request</button></div>`:''}</div>`).join('') : `<p class="muted" style="margin:0">No swaps yet. Swaps you send, and swaps a teammate sends you, appear here.</p>`;
+  const stage = r => { const mine=r['Requester Email']===u.email; if (r.Status!=='Pending') return ''; if (!swapAccepted(r)) return mine?'Waiting for '+esc(r['Teammate Name'])+' to accept':'Waiting for your answer'; return 'Accepted by '+esc(mine?r['Teammate Name']:'you')+', waiting for approval'; };
+  $('#swmine').innerHTML = list.length ? list.map(r=>{ const mine=r['Requester Email']===u.email, st=stage(r), asking=r.Status==='Pending'&&!swapAccepted(r)&&!mine;
+    return `<div class="req ${r.Status==='Declined'?'flag':''}" style="padding:12px 14px"><div class="row"><b style="font-weight:600">${mine?'With '+esc(r['Teammate Name']):'Requested by '+esc(r['Requester Name'])}</b><span class="spacer"></span>${statusChip(r.Status)}</div>
+    <div class="muted" style="margin-top:4px;font-size:13.5px">${swapLine(r,u.email)}</div>${st?`<div style="font-size:13px;margin-top:4px;color:var(--gold)">${st}</div>`:''}${r.Note?`<div class="muted" style="font-size:13px;margin-top:4px;${r.Note==='Already Swapped with another agent'?'color:var(--bad,#ff8a8a)':''}">${r.Note==='Already Swapped with another agent'||/^Declined by/.test(r.Note)?'':'Duty Manager: '}${esc(r.Note)}</div>`:''}
+    ${asking?`<div class="row" style="margin-top:8px;gap:8px"><button class="btn primary sm" data-swmate-ok="${r.ID}">Accept swap</button><button class="btn danger sm" data-swmate-no="${r.ID}">Decline</button></div>`:''}
+    ${r.Status==='Pending'&&mine?`<div style="margin-top:8px"><button class="btn sm" data-swcancel="${r.ID}">Cancel request</button></div>`:''}</div>`; }).join('') : `<p class="muted" style="margin:0">No swaps yet. Swaps you send, and swaps a teammate sends you, appear here.</p>`;
   document.querySelectorAll('[data-swcancel]').forEach(b=>b.onclick=async()=>{ b.disabled=true; await S.D.updateSwap(b.dataset.swcancel,{Status:'Cancelled'}); toast('Swap request cancelled'); viewSchedule(); });
+  document.querySelectorAll('[data-swmate-ok],[data-swmate-no]').forEach(b=>b.onclick=async()=>{ const ok=!!b.dataset.swmateOk; b.disabled=true; try{ await S.D.swapMate(b.dataset.swmateOk||b.dataset.swmateNo, ok); toast(ok?'Swap accepted. It now goes for approval':'Swap declined'); }catch(e){ alertBox(e); } viewSchedule(); });
 }
 async function paintSwapQueue(list){
   const acc=(await S.D.access()).rows;
@@ -2345,8 +2381,10 @@ async function viewHome(){
     }
   } catch(e){}
   if (S.renderId !== myRender) return;
+  const mateQ=(await S.D.swaps()).rows.filter(r=>r.Status==='Pending' && r['Teammate Email']===u.email && !swapAccepted(r));
   v.innerHTML = `
     ${qNote}
+    ${mateQ.length?`<div class="alert" data-go="sched" style="cursor:pointer"><b>${mateQ.length} swap request${mateQ.length>1?'s are':' is'} waiting for your answer:</b> ${mateQ.slice(0,3).map(r=>esc(r['Requester Name'].split(/\s+/)[0])).join(', ')}. Open Schedule to accept or decline.</div>`:''}
     ${alerts.length?`<div class="alert bad" data-go="leave" style="cursor:pointer"><b>${alerts.length} ${alerts.length===1?'person is':'people are'} over ${lim} emergency days:</b> ${alerts.slice(0,4).map(a=>esc(a.name)+' ('+a.count+')').join(', ')}${alerts.length>4?' and more':''}. Open Leaves to review.</div>`:''}
     <div id="board"></div>
     ${snap}
