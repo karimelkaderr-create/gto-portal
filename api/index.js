@@ -69,6 +69,14 @@ function sheetWeekStart(name, today = new Date()) {
   const mondays = cands.filter(x => x.getDay() === 1).sort((a, b) => Math.abs(a - today) - Math.abs(b - today));
   return mondays[0] || dateFromDM(d, mo, today);
 }
+/* A column header such as "Thu 3/1" can carry a typo in the sheet. The tab is always one Monday-to-Sunday week, so when the weekday name and the date disagree, trust the weekday and the tab's week. */
+function headerDate(m, weekStart){
+  const d = dateFromDM(+m[2], +m[3], weekStart);
+  if (!weekStart || weekStart.getDay() !== 1) return d;
+  const idx = ['mon','tue','wed','thu','fri','sat','sun'].indexOf(m[1].slice(0,3).toLowerCase()); if (idx < 0) return d;
+  const exp = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + idx);
+  return (exp.getFullYear()===d.getFullYear() && exp.getMonth()===d.getMonth() && exp.getDate()===d.getDate()) ? d : exp;
+}
 function parseRotaSheet(grid, weekStart) {
   const people = []; const seen = new Set();
   for (let r = 0; r < grid.length; r++) {
@@ -80,7 +88,7 @@ function parseRotaSheet(grid, weekStart) {
       const rawLabel = String(row[c - 1] || '').trim();
       if (/^shift$/i.test(rawLabel) || /counter/i.test(rawLabel)) continue;
       const label = /^agent name$/i.test(rawLabel) ? 'Agents' : /^tl\s*\/\s*dm$/i.test(rawLabel) ? 'TL / DM' : /^name$/i.test(rawLabel) ? 'Team' : rawLabel.replace(/\s+member$/i, '');
-      const dates = []; for (let k = 0; k < n; k++) { const m = String(row[c + k]).trim().match(DAYRX); dates.push(dateFromDM(+m[2], +m[3], weekStart)); }
+      const dates = []; for (let k = 0; k < n; k++) { const m = String(row[c + k]).trim().match(DAYRX); dates.push(headerDate(m, weekStart)); }
       for (let rr = r + 1; rr < grid.length; rr++) {
         const rw = grid[rr] || []; const name = String(rw[c - 1] || '').replace(/\u00a0/g, ' ').trim();
         if (!name || DAYRX.test(String(rw[c] || '').trim()) || /counter|^total$|^shift$/i.test(name)) break;
