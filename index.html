@@ -950,6 +950,25 @@ async function getToken(force){
 const S = { tab:'home', me:null, D:null, settings:null, demoAs:'dm1@gto.demo', calMonth:null, attRange:null, schedOffset:0, leaveFilter:'' };
 let tickTimer = null, statusTimer = null;
 
+/* One-time pop-up for everyone: the portal is live, and tomorrow (2 Dec) people use the portal AND the attendance form. Shows until the end of 2 Dec (Cairo time). */
+const LIVE_NOTICE={ id:'live-2026-12-01', until:'2026-12-02T22:00:00Z' };
+function showLiveNotice(){
+  try{
+    if (Date.now() > new Date(LIVE_NOTICE.until).getTime()) return;
+    const key='gto-notice-'+LIVE_NOTICE.id+'-'+S.me.email; let seen=false; try{ seen=!!localStorage.getItem(key); }catch(e){}
+    if (seen || document.querySelector('.modal')) return;
+    modal(`<div style="text-align:center"><div style="width:64px;height:64px;margin:0 auto 12px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(135deg,#F3D98B,#C79A3B);color:#241A05"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.5" cy="14.5" r="5.5"/><path d="M13.5 12.5H21l-1.5 3.5h-4"/><path d="M8.5 11v3.5l2.2 1.6"/><path d="M15 6.5l1.2-2M18 8l2-1.3M12.5 5l.3-2.3"/></svg></div>
+      <h2 style="margin:0 0 6px">The GTO portal is now live</h2>
+      <p class="muted" style="margin:0 0 14px">Please read this before you carry on.</p></div>
+      <div class="alert" style="margin:0 0 12px"><b>Tomorrow, Wednesday 2 December, please do both:</b>
+        <ol style="margin:8px 0 0;padding-left:20px;line-height:1.6"><li>Log in to the portal and use it for your attendance as normal (clock in, breaks, clock out).</li><li>Also submit the attendance form, as you do today.</li></ol></div>
+      <p class="muted" style="margin:0 0 6px;font-size:13.5px">We are running both side by side for this one day, for testing, to make sure the portal is 100% accurate. After that we will stop using the form.</p>
+      <p class="muted" style="margin:0 0 14px;font-size:13.5px">If something looks wrong, ask your Duty Manager. For system bugs, message Karim Abdelkader directly.</p>
+      <div class="row"><span class="spacer"></span><button class="btn primary" id="liveok">Got it</button></div>`);
+    const done=()=>{ try{ localStorage.setItem(key,'1'); }catch(e){} closeModal(); };
+    const b=document.getElementById('liveok'); if (b) b.onclick=done;
+  }catch(e){ console.error('live notice', e); }
+}
 async function boot(){
   try{
     let email;
@@ -970,7 +989,7 @@ async function boot(){
     }
     S.me = { email, name: me['Full Name'], role: String(me['Portal Role']).trim(), row: me, admin: yes(me['Portal Admin']) || !!(S.D.me && S.D.me.admin) };
     S.real = S.me; S.viewAs = null;
-    render();
+    render(); showLiveNotice();
   } catch(e){ console.error(e); $('#app').innerHTML = `<div class="loading"><b>Something went wrong while loading.</b><br>${esc(e.message)}<br><br><button class="btn" onclick="location.reload()">Try again</button></div>`; }
 }
 
