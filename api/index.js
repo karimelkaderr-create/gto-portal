@@ -277,7 +277,7 @@ const nameKeys = p => [...new Set([p && p['Full Name'], ...String((p && p['Previ
 const teamEmails = (u, acc) => new Set(acc.rows.filter(r => r['Manager Email'] === u.email).map(r => r.Email).filter(Boolean));
 const seesAll = u => ['Duty Manager', 'General Manager', 'HR'].includes(u.role);
 const canRaiseForOthers = u => ['Team Leader', 'Duty Manager', 'General Manager'].includes(u.role);
-const publicPerson = r => ({ _i: r._i, Email: r.Email, 'Full Name': r['Full Name'], 'Portal Role': r['Portal Role'], 'Team Leader': r['Team Leader'], 'Manager Email': r['Manager Email'], Team: r.Team, 'Tracker Role': r['Tracker Role'], 'Rota Name': r['Rota Name'], Active: r.Active, 'Roster Name': r['Roster Name'], 'Previous Name': r['Previous Name'], 'Quality Team': r['Quality Team'], 'Can Approve Swaps': r['Can Approve Swaps'], 'Can Edit Rota': r['Can Edit Rota'], _tl: r._tl });
+const publicPerson = r => ({ _i: r._i, Email: r.Email, 'Full Name': r['Full Name'], 'Portal Role': r['Portal Role'], 'Team Leader': r['Team Leader'], 'Manager Email': r['Manager Email'], Team: r.Team, 'Tracker Role': r['Tracker Role'], 'Rota Name': r['Rota Name'], Active: r.Active, 'Roster Name': r['Roster Name'], 'Previous Name': r['Previous Name'], 'Quality Team': r['Quality Team'], 'Can Approve Swaps': r['Can Approve Swaps'], 'Can Edit Rota': r['Can Edit Rota'], 'Leave & swap notifications': r['Leave & swap notifications'], _tl: r._tl });
 
 /* ---------------- read: everything the page needs, filtered by role ---------------- */
 async function readData(u, acc, parts) {
@@ -295,6 +295,13 @@ async function readData(u, acc, parts) {
   if (want('attendance')) jobs.push(safe('Log-ins', loadAttendance().then(t => { t.rows = seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || (u.role === 'Team Leader' && team.has(r.Email))); out.attendance = t; })));
   if (want('requests')) jobs.push(safe('Leave requests', loadRequests().then(t => { t.rows = seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || r['Submitted By'] === u.email || (u.role === 'Team Leader' && team.has(r.Email))); out.requests = t; })));
   if (want('swaps')) jobs.push(safe('Swaps', loadSwaps().then(t => { t.rows = (seesAll(u) || canApproveSwaps(u)) ? t.rows : t.rows.filter(r => [r['Requester Email'], r['Teammate Email']].includes(u.email) || (u.role === 'Team Leader' && (team.has(r['Requester Email']) || team.has(r['Teammate Email'])))); out.swaps = t; })));
+  if (want('notices') && yes(u.row['Leave & swap notifications'])) jobs.push(safe('Scheduling updates', Promise.all([loadRequests(), loadSwaps(), loadTracker()]).then(([rq, sw]) => {
+    const nm = e => { const p = acc.rows.find(x => x.Email === e); return p ? p['Full Name'] : e; };
+    const items = [];
+    for (const r of rq.rows) if (r.Status === 'Approved' && !/cancellation/i.test(r['Leave Type'] || '')) items.push({ id: 'L' + r.ID, kind: 'Leave', who: r.Name, type: r['Leave Type'], dates: r.dateList, by: nm(r['Submitted By']) || r.Name, approvedBy: nm(r['Stage 2 By']) || nm(r['Stage 1 By']), at: String(r['Stage 2 At'] || r['Stage 1 At'] || r['Submitted At'] || '') });
+    for (const r of sw.rows) if (r.Status === 'Approved') items.push({ id: 'S' + r.ID, kind: r.Type || 'Swap', who: r['Requester Name'], with: r['Teammate Name'], dates: [...new Set([r['Requester Date'], r['Teammate Date']].filter(Boolean))], by: r['Requester Name'], approvedBy: nm(r['Decided By']) || r['Decided By'], at: String(r['Decided At'] || ''), a: r['Requester Shift'], b: r['Teammate Shift'] });
+    items.sort((x, y) => (x.at < y.at ? 1 : -1)); out.notices = { rows: items.slice(0, 80) };
+  })));
   if (want('aux')) jobs.push(safe('Aux outages', loadAux().then(t => { out.aux = { rows: (seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || (u.role === 'Team Leader' && team.has(r.Email)))).map(r => ({ ID: r.ID, Email: r.Email, Name: r.Name, Date: r['Shift Date'], Reason: r.Reason, From: r.From, To: r.To, Minutes: r.Minutes, Note: r.Note, 'Logged By Name': r['Logged By Name'], 'Logged By': r['Logged By'] })) }; })));
   if (want('tracker')) jobs.push(safe('Leaves Tracker', loadTracker().then(t => {
     const mine = new Set([norm(u.name), ...nameKeys(u.row)]);
@@ -733,7 +740,7 @@ async function doAccess(u, accCached, b) {
   let acc = await loadAccessRaw();
   const o = b.row || {};
   if (!String(o['Full Name'] || '').trim()) bad('Name is required.');
-  for (const c of ['Can Approve Swaps', 'Can Edit Rota']) if (!acc.headers.includes(c) && c in o) { await ensureAccessColumn(acc, c); acc = await loadAccessRaw(); }
+  for (const c of ['Can Approve Swaps', 'Can Edit Rota', 'Leave & swap notifications']) if (!acc.headers.includes(c) && c in o) { await ensureAccessColumn(acc, c); acc = await loadAccessRaw(); }
   if (o['Portal Role'] && !ROLES.includes(o['Portal Role'])) bad('Unknown role.');
   const old = Number.isInteger(o._i) && o._i >= 0 ? acc.rows.find(x => x._i === o._i) : null;
   const renamed = old && norm(old['Full Name']) !== norm(o['Full Name']);
