@@ -478,6 +478,11 @@ function shiftTag(text){
   return t?t[1].replace(/\s|-/g,'').replace(/^teamleader$/i,'TL').replace(/^dutymanager$/i,'DM').toUpperCase():'';
 }
 const withTag=(label,text)=>{ const t=shiftTag(text); return t?label+' '+t:label; };
+/* The rota is written in UK time (Europe/London, so GMT in winter and BST in summer). People and the portal clock work in Cairo time.
+   ukInstant(d, mins) = the real moment (ms) that is `mins` minutes after UK midnight on the calendar day of Date d. mins may go past 1440 for shifts that end after midnight. */
+const UK_FMT = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+function ukOffset(ts){ const P=Object.fromEntries(UK_FMT.formatToParts(new Date(ts)).map(x=>[x.type,x.value])); return Date.UTC(+P.year,+P.month-1,+P.day,+P.hour,+P.minute,+P.second)-Math.floor(ts/1000)*1000; }
+function ukInstant(d, mins){ const guess=Date.UTC(d.getFullYear(),d.getMonth(),d.getDate(),0,0)+mins*6e4; let t=guess-ukOffset(guess); t=guess-ukOffset(t); return t; }
 function parseShift(text){
   const s = String(text||'');
   const m = s.match(/(\d{1,2})\s*[:.]\s*(\d{2})\s*-\s*(\d{1,2})\s*[:.]?\s*(\d{2})/);
@@ -1123,7 +1128,7 @@ async function mountBoard(el, after){
   const paint = () => {
     if (!el.isConnected){ return; }
     const s2 = shiftState(S.D.cache.att.rows, u.email); const used = s2.breakMins; const pct = Math.min(100, used/bm*100);
-    let cls='s-out', state='Not clocked in', note= ps?`Shift starts ${pad(Math.floor(ps.start/60)%24)}:${pad(ps.start%60)}`:'Clock in when you start', btns=`<button class="bbtn go" data-act="Clock In">Clock in</button>`;
+    let cls='s-out', state='Not clocked in', note= ps?(()=>{ const uk=`${pad(Math.floor(ps.start/60)%24)}:${pad(ps.start%60)}`, loc=hm(new Date(ukInstant(today,ps.start))); return uk===loc?`Shift starts ${uk}`:`Starts ${uk} UK · ${loc} your time`; })():'Clock in when you start', btns=`<button class="bbtn go" data-act="Clock In">Clock in</button>`;
     if (s2.open && s2.onBreak){ const left=bm-used; cls= left>=0?'s-break':'s-over'; state = left>=0?'On break':'Break over'; note = left>=0?`${fmtMins(left)} left`:`Over by ${fmtMins(-left)}`; btns=`<button class="bbtn go" data-act="Break End">End break</button>`; }
     else if (s2.open && s2.onCoach){ cls='s-in'; state='In coaching'; note=`Since ${hm(s2.onCoach)}`; btns=`<button class="bbtn go" data-act="Coaching End">End coaching</button>`; }
     else if (s2.open){ cls='s-in'; state='Clocked in'; note=`Since ${hm(s2.open.in)}`; btns=`<button class="bbtn go" data-act="Break Start">Start break</button><button class="bbtn ghost" data-act="Coaching Start" title="Use this while you are in a coaching session">Coaching</button><button class="bbtn ghost" data-act="Clock Out">Clock out</button>`; }
@@ -1261,7 +1266,7 @@ async function actStatus(body){
       else if (st.open && st.onCoach){ status='In coaching'; cls='info'; since=hm(new Date(st.onCoach)); }
       else if (st.open){ status='Working'; cls='ok'; since='in '+hm(new Date(st.open.in)); }
       else if (sm.in && sm.out){ status='Clocked out'; cls='muted'; since=hm(sm.out); }
-      else if (ps){ const start=today.getTime()+ps.start*6e4; if (Date.now()>start+grace*6e4){ status='Not logged in'; cls='bad'; } else { status='Shift not started'; cls='muted'; } }
+      else if (ps){ const start=ukInstant(today,ps.start); if (Date.now()>start+grace*6e4){ status='Not logged in'; cls='bad'; } else { status='Shift not started'; cls='muted'; } }
       else { status='No shift today'; cls='muted'; }
       rows.push({ name:p['Full Name'], tl:p._tl||'', shift:sh.text, status, cls, since, mins: st.open&&st.onBreak?st.breakMins: st.open&&st.onCoach?st.coachMins:0, rank:{bad:0,warn:1,info:2,ok:3,muted:4}[cls] });
     }
@@ -1280,7 +1285,7 @@ async function actCheck(body){
     const all=[];
     for (const p of people){
       const sh=await S.D.shiftFor(p,d); const ps=parseShift(sh.text); if (!ps) continue;
-      const sm=summarise(ev,p.Email,k); const start=d.getTime()+ps.start*6e4;
+      const sm=summarise(ev,p.Email,k); const start=ukInstant(d,ps.start);
       all.push({ p, name:p['Full Name'], tl:p._tl||'', shift:sh.text, startMin:ps.start, startLbl:ps.label.split('–')[0], start, in:sm.in, out:sm.out });
     }
     const starts=[...new Set(all.map(r=>r.startMin))].sort((a,b)=>a-b);
@@ -1393,7 +1398,7 @@ async function breakdown(){
       if (!sm.in && !ps) continue;
       const r = { date:k, name:p['Full Name'], email:p.Email, tl:mgrName(p['Manager Email'])||p._tl||'', shift: sh.text + (sh.swapWith?` (swap with ${String(sh.swapWith).split(/\s+/)[0]})`:''), in:sm.in, out:sm.out, breakMins:sm.breakMins, ev:sm.ev, flags:[] };
       if (ps){
-        const sStart = new Date(d.getTime()+ps.start*6e4), sEnd = new Date(d.getTime()+ps.end*6e4);
+        const sStart = new Date(ukInstant(d,ps.start)), sEnd = new Date(ukInstant(d,ps.end));
         if (sm.in){ const late=(sm.in-sStart)/6e4; if (late>grace) { r.late=late; r.flags.push(['bad','Late '+fmtMins(late)]); } }
         else if (Date.now() > sStart.getTime()+grace*6e4) r.flags.push(['bad','No clock-in']);
         if (sm.out){ const early=(sEnd-sm.out)/6e4; if (early>1){ r.early=early; r.flags.push(['warn','Left early '+fmtMins(early)]); } }
@@ -1429,7 +1434,7 @@ function attDetail(r){
   $('#fxGo') && ($('#fxGo').onclick = async()=>{
     const t=$('#fxT').value, n=$('#fxN').value.trim(); if(!t||!n) return toast('Time and reason are required');
     const [h,m]=t.split(':').map(Number); let ts=fromKey(r.date); ts.setHours(h,m,0,0);
-    const ps=parseShift(r.shift); if (ps && ps.end>1440 && h*60+m < ps.start-120) ts=addDays(ts,1);
+    const ps=parseShift(r.shift); if (ps && ps.end>1440 && h*60+m < Math.round((ukInstant(fromKey(r.date),ps.start)-fromKey(r.date).getTime())/6e4)-120) ts=addDays(ts,1);
     const p=(await S.D.access()).rows.find(x=>x.Email===r.email);
     await S.D.addAttendance({ ID:uid('A'), Email:p.Email, Name:p['Full Name'], 'Shift Date':r.date, Action:$('#fxA').value, Timestamp:ts.toISOString(), 'Recorded By':S.me.email, Note:'Manual: '+n });
     closeModal(); toast('Entry added'); breakdown();
@@ -1664,7 +1669,7 @@ async function viewSchedule(){
   const days=[0,1,2,3,4,5,6].map(i=>addDays(base,i)); const tk=dkey(new Date());
   const weeks = (await S.D.rotaWeeks()) || [];
   const head = `<div class="row" style="margin-bottom:14px"><button class="btn sm" id="sp" aria-label="Previous week">‹</button><b>Week of ${base.toLocaleDateString('en-GB',{day:'numeric',month:'long'})}</b><button class="btn sm" id="sn" aria-label="Next week">›</button>${weeks.length?`<select id="swk" class="i" style="width:auto" aria-label="Rota week">${weeks.map(w=>`<option value="${esc(w.name)}" ${rota&&rota.week.name===w.name?'selected':''}>${esc(w.name)}</option>`).join('')}${rota?'':'<option value="" selected>No rota for this week</option>'}</select>`:''}</div>`;
-  let html = `<div class="card">${head}<h2>My shifts</h2><div id="mysched"></div></div>`;
+  let html = `<div class="card">${head}<h2>My shifts</h2><p class="muted" style="margin:-4px 0 10px;font-size:13px">Shift times are in UK time, as written on the rota.</p><div id="mysched"></div></div>`;
   html += `<div class="grid g2 sec"><div class="card"><h2>Swap a shift</h2><div id="swform"></div></div><div class="card"><h2>My swaps</h2><div id="swmine"></div></div></div>`;
   if (isMgr(u)) html += `<div class="card sec"><div class="row" style="margin-bottom:10px"><h2 style="margin:0">Full rota</h2><span class="spacer"></span><select id="sdept" class="i" style="width:auto" aria-label="Department"><option value="">All departments</option></select><input id="sq" class="i" style="width:220px" placeholder="Search name or block"></div><div class="tablewrap" id="fullrota"></div></div>`;
   v.innerHTML = html; wireSched();
@@ -2119,7 +2124,7 @@ async function checkOpsAlerts(){
     }
     if (st.open) continue;
     const sh=await S.D.shiftFor(p,today); const ps=parseShift(sh.text); if (!ps) continue;
-    const start=today.getTime()+ps.start*6e4, late=(Date.now()-start)/6e4;
+    const start=ukInstant(today,ps.start), late=(Date.now()-start)/6e4;
     if (late<LATE_ALERT_MIN || late>360) continue;
     if (ev.some(e=>e.Email===p.Email && e['Shift Date']===k && e.Action==='Clock In')) continue;
     const id=`l|${p.Email}|${k}`; if (!done.has(id)){ done.add(id); items.push({kind:'late',name:p['Full Name'],mins:late}); }
