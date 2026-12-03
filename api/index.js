@@ -292,7 +292,7 @@ async function readData(u, acc, parts) {
   if (want('settings')) out.settings = await loadSettings();
   const jobs = []; out.warnings = [];
   const safe = (label, pr) => pr.catch(e => { out.warnings.push(`${label}: ${e.message}`); });
-  if (want('attendance')) jobs.push(safe('Log-ins', loadAttendance().then(t => { t.rows = seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || (u.role === 'Team Leader' && team.has(r.Email))); out.attendance = t; })));
+  if (want('attendance')) jobs.push(safe('Log-ins', loadAttendance().then(t => { t.rows = (seesAll(u) || u.role === 'Team Leader') ? t.rows : t.rows.filter(r => r.Email === u.email); out.attendance = t; /* Team Leaders list every team in Agent activity, so they need everyone's log-ins to show the right status */ })));
   if (want('requests')) jobs.push(safe('Leave requests', loadRequests().then(t => { t.rows = seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || r['Submitted By'] === u.email || (u.role === 'Team Leader' && team.has(r.Email))); out.requests = t; })));
   if (want('swaps')) jobs.push(safe('Swaps', loadSwaps().then(t => { t.rows = (seesAll(u) || canApproveSwaps(u)) ? t.rows : t.rows.filter(r => [r['Requester Email'], r['Teammate Email']].includes(u.email) || (u.role === 'Team Leader' && (team.has(r['Requester Email']) || team.has(r['Teammate Email'])))); out.swaps = t; })));
   if (want('notices') && yes(u.row['Leave & swap notifications'])) jobs.push(safe('Scheduling updates', Promise.all([loadRequests(), loadSwaps(), loadTracker()]).then(([rq, sw]) => {
