@@ -381,12 +381,12 @@ async function doRequest(u, acc, b) {
 async function updateReq(t, r, patch) { Object.assign(r, patch); await setRow(URLS.portal, T.req, r._i, t.headers.map(k => k === 'Dates' ? r.dateList.join(', ') : (r[k] ?? ''))); }
 // requests migrated from the Leaves Tracker point at their existing tracker rows, so a decision updates those rows instead of adding new ones
 async function setTrackerStatus(r, status, tr) {
-  tr = tr || await table(URLS.tracker, TRACKER_TABLE); const sc = tr.headers.find(h => h.toLowerCase() === 'status'); if (!sc) throw new Error('The tracker has no Status column.');
-  const nameC = tr.headers.find(h => h.toLowerCase() === 'name');
-  for (const i of String(r['Tracker Rows']).split(',').map(x => +x).filter(x => x >= 0)) {
-    const row = tr.rows.find(x => x._i === i); if (!row || norm(row[nameC]) !== norm(r.Name)) throw new Error(`Tracker row ${i + 1} is not ${r.Name} any more. Check the tracker.`);
-    await setTableCell(URLS.tracker, TRACKER_TABLE, i, tr.headers, sc, status);
-  }
+  tr = tr || await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers; const col = n => H.find(h => h.toLowerCase() === n.toLowerCase());
+  const sc = col('Status'), nc = col('Name'), vc = col('Vacation Date'); if (!sc || !nc || !vc) throw new Error('The tracker is missing a Name, Vacation Date or Status column.');
+  // find the still-blank rows for this person on these days (looked up by name and date, so it still works if rows were moved)
+  const hits = tr.rows.filter(x => norm(x[nc]) === norm(r.Name) && !String(x[sc] ?? '').trim() && (() => { const d = parseDateCell(x[vc]); return d && r.dateList.includes(dkey(d)); })());
+  if (!hits.length) throw new Error(`No blank tracker row found for ${r.Name} on ${r.dateList.join(', ')}. Check the tracker.`);
+  for (const x of hits) await setTableCell(URLS.tracker, TRACKER_TABLE, x._i, H, sc, status);
   forget('tracker');
 }
 async function writeTracker(t, r, acc) {
@@ -439,6 +439,7 @@ async function doDecide(u, acc, b) {
 /* ---------------- one-off: push the Leaves Tracker's still-blank requests (from 1 Oct 2026) to the General Manager as portal requests ---------------- */
 async function doMigrateLeaves(u, acc, b) {
   if (!u.admin) deny('Only a portal admin can run this.');
+  if (b.repair) { const tt = await loadRequestsRaw(); let fixed = 0; for (const r of tt.rows) if (r['Stage 1 Note'] === 'Migrated from the Leaves Tracker' && r['Tracker Rows'] !== 'Yes') { await updateReq(tt, r, { 'Tracker Rows': 'Yes' }); fixed++; } forget('req'); return { ok: true, fixed }; }
   const since = /^\d{4}-\d{2}-\d{2}$/.test(b.since || '') ? b.since : '2026-10-01', dry = b.dry !== false;
   forget('tracker'); const tr = await loadTracker(); const t = await loadRequestsRaw();
   const act = acc.rows.filter(r => r.Email && !isNo(r.Active)); const first = x => norm(String(x || '').split(/\s+/)[0]);
@@ -459,7 +460,7 @@ async function doMigrateLeaves(u, acc, b) {
   const now = new Date().toISOString(); let made = 0;
   for (const g of groups.values()) {
     const dates = g.items.map(i => i.date).sort(); const reason = [...new Set(g.items.map(i => i.comment.trim()).filter(Boolean))].join(' | ').slice(0, 300);
-    const row = { ID: uid('R'), 'Submitted At': now, Email: g.person.Email, Name: g.person['Full Name'], 'Tracker Role': g.person['Tracker Role'] || g.items[0].role, 'Leave Type': g.type, Dates: dates.join(', '), Days: dates.length, Reason: reason, 'Submitted By': g.by.Email, Status: 'Pending GM', 'Stage 1 By': g.by.Email, 'Stage 1 At': now, 'Stage 1 Note': 'Migrated from the Leaves Tracker', 'Tracker Rows': g.items.map(i => i._i).join(',') };
+    const row = { ID: uid('R'), 'Submitted At': now, Email: g.person.Email, Name: g.person['Full Name'], 'Tracker Role': g.person['Tracker Role'] || g.items[0].role, 'Leave Type': g.type, Dates: dates.join(', '), Days: dates.length, Reason: reason, 'Submitted By': g.by.Email, Status: 'Pending GM', 'Stage 1 By': g.by.Email, 'Stage 1 At': now, 'Stage 1 Note': 'Migrated from the Leaves Tracker', 'Tracker Rows': 'Yes' };
     await addRow(URLS.portal, T.req, rowFor(t.headers.includes('Tracker Rows') ? t.headers : [...t.headers, 'Tracker Rows'], row)); made++;
   }
   forget('req'); forget('tracker'); return { ok: true, dry: false, created: made, skipped };
