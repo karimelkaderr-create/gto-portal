@@ -171,6 +171,14 @@ async function setRow(url, name, index, values) {
   const m = body.address.match(/^(.*)!([A-Z]+)(\d+):([A-Z]+)(\d+)$/); const sheet = m[1].replace(/^'|'$/g, '').replace(/''/g, "'"); const row = +m[3] + index;
   return g('PATCH', `${b}/worksheets('${encodeURIComponent(sheet.replace(/'/g, "''"))}')/range(address='${m[2]}${row}:${m[4]}${row}')`, { values: [values] });
 }
+// write one cell of a table row, by column name (used to flip a tracker row's Status without touching the rest of the row)
+async function setTableCell(url, name, index, headers, colName, value) {
+  const ci = headers.indexOf(colName); if (ci < 0) throw new Error('No column ' + colName);
+  const b = await book(url); const body = await g('GET', `${b}/tables/${encodeURIComponent(name)}/dataBodyRange?$select=address`);
+  const m = body.address.match(/^(.*)!([A-Z]+)(\d+):([A-Z]+)(\d+)$/); const sheet = m[1].replace(/^'|'$/g, '').replace(/''/g, "'"); const row = +m[3] + index;
+  const num = [...m[2]].reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) + ci; let letters = ''; for (let n = num; n > 0; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + (n - 1) % 26) + letters;
+  return g('PATCH', `${b}/worksheets('${encodeURIComponent(sheet.replace(/'/g, "''"))}')/range(address='${letters}${row}')`, { values: [[value]] });
+}
 async function sheetNames(url) { const b = await book(url); return (await g('GET', `${b}/worksheets?$select=name`)).value.map(w => w.name); }
 // visible tabs only: hidden tabs in the rota are old weeks kept for reference
 async function visibleSheetNames(url) { const b = await book(url); return (await g('GET', `${b}/worksheets?$select=name,visibility`)).value.filter(w => !w.visibility || w.visibility === 'Visible').map(w => w.name); }
@@ -210,7 +218,7 @@ async function loadAttendance() { return cached('att', 15000.0, loadAttendanceRa
 async function loadAttendanceRaw() { const t = await tableTail(URLS.portal, T.att, 20000); t.rows = t.rows.filter(r => r.ID).map(r => ({ ...r, Email: normEmail(r.Email), 'Shift Date': toKey(r['Shift Date']), Timestamp: tsString(r.Timestamp) })); return t; }
 async function loadRequests() { return cached('req', 15000.0, loadRequestsRaw); }
 async function loadRequestsRaw() { let t = await table(URLS.portal, T.req);
-  for (const name of ['Exception', 'Exception Note']) if (!t.headers.includes(name)) { try { const b = await book(URLS.portal); await g('POST', `${b}/tables/${T.req}/columns/add`, { name }); t = await table(URLS.portal, T.req); } catch (e) { console.error('requests column', name, e.message); } }
+  for (const name of ['Exception', 'Exception Note', 'Tracker Rows']) if (!t.headers.includes(name)) { try { const b = await book(URLS.portal); await g('POST', `${b}/tables/${T.req}/columns/add`, { name }); t = await table(URLS.portal, T.req); } catch (e) { console.error('requests column', name, e.message); } }
   t.rows = t.rows.filter(r => r.ID); t.rows.forEach(r => { r.Email = normEmail(r.Email); r['Submitted By'] = normEmail(r['Submitted By']); r['Submitted At'] = tsString(r['Submitted At']); r.dateList = String(r.Dates || '').split(/[,\s]+/).filter(Boolean); }); return t; }
 async function loadSwaps() { return cached('swaps', 15000.0, loadSwapsRaw); }
 async function loadSwapsRaw() { let t; try { t = await table(URLS.portal, T.swap); } catch (e) { return { headers: [], rows: [], missing: true }; }
@@ -371,9 +379,20 @@ async function doRequest(u, acc, b) {
   return { ok: true, id: row.ID };
 }
 async function updateReq(t, r, patch) { Object.assign(r, patch); await setRow(URLS.portal, T.req, r._i, t.headers.map(k => k === 'Dates' ? r.dateList.join(', ') : (r[k] ?? ''))); }
+// requests migrated from the Leaves Tracker point at their existing tracker rows, so a decision updates those rows instead of adding new ones
+async function setTrackerStatus(r, status, tr) {
+  tr = tr || await table(URLS.tracker, TRACKER_TABLE); const sc = tr.headers.find(h => h.toLowerCase() === 'status'); if (!sc) throw new Error('The tracker has no Status column.');
+  const nameC = tr.headers.find(h => h.toLowerCase() === 'name');
+  for (const i of String(r['Tracker Rows']).split(',').map(x => +x).filter(x => x >= 0)) {
+    const row = tr.rows.find(x => x._i === i); if (!row || norm(row[nameC]) !== norm(r.Name)) throw new Error(`Tracker row ${i + 1} is not ${r.Name} any more. Check the tracker.`);
+    await setTableCell(URLS.tracker, TRACKER_TABLE, i, tr.headers, sc, status);
+  }
+  forget('tracker');
+}
 async function writeTracker(t, r, acc) {
   if (isTestMode(await loadSettings())) { await updateReq(t, r, { 'Written To Tracker': 'Test' }); return; } // test mode: the Leaves Tracker is left alone
   const tr = await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers;
+  if (r['Tracker Rows']) { await setTrackerStatus(r, r['Leave Type'] === 'Holiday Cancellation' ? 'Approved Cancellation' : 'Approved ', tr); await updateReq(t, r, { 'Written To Tracker': 'Yes' }); return; }
   let lastFilled = -1; tr.rows.forEach(x => { if (H.some(h => x[h] !== '' && x[h] != null)) lastFilled = x._i; });
   let next = lastFilled + 1; const by = (acc.rows.find(x => x.Email === r['Submitted By']) || {})['Full Name'] || r['Submitted By'];
   for (const d of r.dateList) {
@@ -410,12 +429,40 @@ async function doDecide(u, acc, b) {
   if (r.Status === 'Pending GM') {
     if (u.role !== 'General Manager') deny('Only the General Manager can give final approval.');
     if (ok && r['Leave Type'] === 'Holiday') { const p = acc.rows.find(x => x.Email === r.Email); const bal = p && await ptoLeft(p, t.rows, r.ID); if (bal && r.dateList.length > bal.left) bad(`Can't approve: ${r.Name} only has ${plural(Math.max(0, bal.left), 'PTO day')} left. Reject it so they can request fewer days.`); }
-    if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note }); return { status: 'Rejected' }; }
+    if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note }); if (r['Tracker Rows'] && !isTestMode(await loadSettings())) { try { await setTrackerStatus(r, 'Rejected'); } catch (e) { console.error('tracker reject', e.message); } } return { status: 'Rejected' }; }
     await updateReq(t, r, { Status: 'Approved', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note });
     try { await writeTracker(t, r, acc); } catch (e) { throw new HttpError(502, 'Approved, but writing to the Leaves Tracker failed: ' + e.message + '. Use "Retry tracker write".'); }
     return { status: 'Approved' };
   }
   bad('This request is no longer waiting for approval.');
+}
+/* ---------------- one-off: push the Leaves Tracker's still-blank requests (from 1 Oct 2026) to the General Manager as portal requests ---------------- */
+async function doMigrateLeaves(u, acc, b) {
+  if (!u.admin) deny('Only a portal admin can run this.');
+  const since = /^\d{4}-\d{2}-\d{2}$/.test(b.since || '') ? b.since : '2026-10-01', dry = b.dry !== false;
+  forget('tracker'); const tr = await loadTracker(); const t = await loadRequestsRaw();
+  const act = acc.rows.filter(r => r.Email && !isNo(r.Active)); const first = x => norm(String(x || '').split(/\s+/)[0]);
+  const OVER = { zaki: 'mohamed.ahmed@gto.org.uk', 'ahmed ibrahim': 'ahmed.ibrahim@gto.org.uk', elkayal: 'amr.elkayal@gto.org.uk', dawlat: 'd.abdo@gto.org.uk' };
+  const lead = r => ['Team Leader', 'Duty Manager', 'General Manager', 'HR'].includes(r['Portal Role']);
+  const byPerson = nm => { const k = norm(nm); const o = OVER[String(nm || '').trim().toLowerCase()]; if (o) return act.find(r => r.Email === o); const ex = act.filter(r => nameKeys(r).includes(k) && lead(r)); if (ex.length === 1) return ex[0]; const f = act.filter(r => lead(r) && first(r['Full Name']) === first(nm)); return f.length === 1 ? f[0] : null; };
+  const rows = tr.items.filter(x => x.n && !x.status && x.date && x.date >= since).sort((a, c) => a._i - c._i);
+  const groups = new Map(), skipped = [];
+  for (const it of rows) {
+    const person = act.find(r => nameKeys(r).includes(it.n)); const by = byPerson(it.by);
+    if (!person) { skipped.push({ name: it.name, date: it.date, why: 'Not found in Access' }); continue; }
+    if (!by) { skipped.push({ name: it.name, date: it.date, why: `Requested by "${it.by}" not found in Access` }); continue; }
+    if (t.rows.some(r => r.Email === person.Email && /^Pending|^Approved/.test(r.Status) && r.dateList.includes(it.date))) { skipped.push({ name: it.name, date: it.date, why: 'Already a portal request for this day' }); continue; }
+    const key = [person.Email, it.type, by.Email].join('|'); if (!groups.has(key)) groups.set(key, { person, by, type: it.type, items: [] }); groups.get(key).items.push(it);
+  }
+  const plan = [...groups.values()].map(g => ({ name: g.person['Full Name'], type: g.type, by: g.by['Full Name'], dates: g.items.map(i => i.date), rows: g.items.map(i => i._i) }));
+  if (dry) return { ok: true, dry: true, requests: plan.length, rowsCovered: plan.reduce((a, p) => a + p.dates.length, 0), plan, skipped };
+  const now = new Date().toISOString(); let made = 0;
+  for (const g of groups.values()) {
+    const dates = g.items.map(i => i.date).sort(); const reason = [...new Set(g.items.map(i => i.comment.trim()).filter(Boolean))].join(' | ').slice(0, 300);
+    const row = { ID: uid('R'), 'Submitted At': now, Email: g.person.Email, Name: g.person['Full Name'], 'Tracker Role': g.person['Tracker Role'] || g.items[0].role, 'Leave Type': g.type, Dates: dates.join(', '), Days: dates.length, Reason: reason, 'Submitted By': g.by.Email, Status: 'Pending GM', 'Stage 1 By': g.by.Email, 'Stage 1 At': now, 'Stage 1 Note': 'Migrated from the Leaves Tracker', 'Tracker Rows': g.items.map(i => i._i).join(',') };
+    await addRow(URLS.portal, T.req, rowFor(t.headers.includes('Tracker Rows') ? t.headers : [...t.headers, 'Tracker Rows'], row)); made++;
+  }
+  forget('req'); forget('tracker'); return { ok: true, dry: false, created: made, skipped };
 }
 async function doCancel(u, b) { const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Request not found.'); if (r.Email !== u.email && r['Submitted By'] !== u.email) deny(); if (!/^Pending/.test(r.Status)) bad('Only pending requests can be cancelled.'); await updateReq(t, r, { Status: 'Cancelled' }); return { ok: true }; }
 async function doRetry(u, acc, b) { if (!['Duty Manager', 'General Manager'].includes(u.role)) deny(); const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r || r.Status !== 'Approved' || r['Written To Tracker'] === 'Yes') bad('Nothing to retry.'); await writeTracker(t, r, acc); return { ok: true }; }
@@ -1382,6 +1429,7 @@ export default async function handler(req, res) {
       case 'retry': out = await doRetry(u, acc, b); break;
       case 'swap': out = await doSwap(u, acc, b); break;
       case 'swapmate': out = await doSwapMate(u, b); break;
+      case 'migrateleaves': out = await doMigrateLeaves(u, acc, b); break;
       case 'aux': out = await doAux(u, acc, b); break;
       case 'auxdelete': out = await doAuxDelete(u, acc, b); break;
       case 'swapdecide': out = await doSwapUpdate(u, b, true); break;
@@ -1413,7 +1461,7 @@ export default async function handler(req, res) {
       case 'golive': out = await doGoLive(u, b); break;
       default: throw new HttpError(404, 'Unknown request.');
     }
-    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
+    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(out);
   } catch (e) {
