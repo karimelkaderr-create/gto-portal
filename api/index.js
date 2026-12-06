@@ -299,7 +299,7 @@ async function readData(u, acc, parts) {
     const nm = e => { const p = acc.rows.find(x => x.Email === e); return p ? p['Full Name'] : e; };
     const items = [];
     for (const r of rq.rows) if (r.Status === 'Approved' && !/cancellation/i.test(r['Leave Type'] || '')) items.push({ id: 'L' + r.ID, kind: 'Leave', who: r.Name, type: r['Leave Type'], dates: r.dateList, by: nm(r['Submitted By']) || r.Name, approvedBy: nm(r['Stage 2 By']) || nm(r['Stage 1 By']), at: String(r['Stage 2 At'] || r['Stage 1 At'] || r['Submitted At'] || '') });
-    for (const r of sw.rows) if (r.Status === 'Approved') items.push({ id: 'S' + r.ID, kind: r.Type || 'Swap', who: r['Requester Name'], with: r['Teammate Name'], dates: [...new Set([r['Requester Date'], r['Teammate Date']].filter(Boolean))], by: r['Requester Name'], approvedBy: nm(r['Decided By']) || r['Decided By'], at: String(r['Decided At'] || ''), a: r['Requester Shift'], b: r['Teammate Shift'] });
+    for (const r of sw.rows) if (r.Status === 'Approved' || (r.Status === 'Cancelled' && r['Decided By'])) items.push({ ref: r.ID, status: r.Status, note: r.Status === 'Cancelled' ? r.Note : '', id: 'S' + r.ID + (r.Status === 'Cancelled' ? 'x' : ''), kind: r.Type || 'Swap', who: r['Requester Name'], with: r['Teammate Name'], dates: [...new Set([r['Requester Date'], r['Teammate Date']].filter(Boolean))], by: r['Requester Name'], approvedBy: nm(r['Decided By']) || r['Decided By'], at: String(r['Decided At'] || ''), a: r['Requester Shift'], b: r['Teammate Shift'] });
     items.sort((x, y) => (x.at < y.at ? 1 : -1)); out.notices = { rows: items.slice(0, 80) };
   })));
   if (want('aux')) jobs.push(safe('Aux outages', loadAux().then(t => { out.aux = { rows: (seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || (u.role === 'Team Leader' && team.has(r.Email)))).map(r => ({ ID: r.ID, Email: r.Email, Name: r.Name, Date: r['Shift Date'], Reason: r.Reason, From: r.From, To: r.To, Minutes: r.Minutes, Note: r.Note, 'Logged By Name': r['Logged By Name'], 'Logged By': r['Logged By'] })) }; })));
@@ -536,6 +536,21 @@ async function doAuxDelete(u, acc, b) {
   if (!canLogAux(u)) deny(); const t = await loadAux(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Outage not found.');
   if (u.role === 'Team Leader' && r['Logged By'] !== u.email) deny('You can only remove outages you recorded.');
   await g('DELETE', `${await book(URLS.portal)}/tables/tblAuxOutages/rows/itemAt(index=${r._i})`); forget('aux'); return { ok: true };
+}
+async function doSwapCancel(u, acc, b) {
+  if (!(u.admin || yes(u.row['Leave & swap notifications']))) deny('Only people who see Scheduling Updates can cancel an approved swap.');
+  const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.');
+  if (r.Status !== 'Approved') bad('Only an approved swap can be cancelled.');
+  const reason = String(b.reason || '').trim().slice(0, 200);
+  let reverted = false;
+  if (r['Written To Rota'] === 'Yes' && !isTestMode(await loadSettings())) {
+    try { await rotaApplySwap({ ...r, Type: 'Swap cancelled' }, acc); reverted = true; await syncLog('swap', r.ID, `Cancelled: ${r['Requester Name']} and ${r['Teammate Name']}`, 'Ok', 'Shifts put back in the rota', u.email); }
+    catch (e) { await syncLog('swap', r.ID, `Cancel: ${r['Requester Name']} and ${r['Teammate Name']}`, 'Failed', e.message, u.email); bad("The rota sheet couldn't be put back (" + e.message + '). Nothing was cancelled. Fix the problem and try again.'); }
+  }
+  Object.assign(r, { Status: 'Cancelled', Note: `Cancelled by ${u.name || u.email}${reason ? ': ' + reason : ''}`, 'Decided At': new Date().toISOString() });
+  if (reverted) r['Written To Rota'] = 'Reverted';
+  await setRow(URLS.portal, T.swap, r._i, t.headers.map(k => r[k] ?? '')); forget('swaps');
+  return { ok: true, reverted };
 }
 async function doSwapMate(u, b) {
   const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.');
@@ -1444,6 +1459,7 @@ export default async function handler(req, res) {
       case 'retry': out = await doRetry(u, acc, b); break;
       case 'swap': out = await doSwap(u, acc, b); break;
       case 'swapmate': out = await doSwapMate(u, b); break;
+      case 'swapcancel': out = await doSwapCancel(u, acc, b); break;
       case 'migrateleaves': out = await doMigrateLeaves(u, acc, b); break;
       case 'aux': out = await doAux(u, acc, b); break;
       case 'auxdelete': out = await doAuxDelete(u, acc, b); break;
@@ -1476,7 +1492,7 @@ export default async function handler(req, res) {
       case 'golive': out = await doGoLive(u, b); break;
       default: throw new HttpError(404, 'Unknown request.');
     }
-    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
+    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(out);
   } catch (e) {

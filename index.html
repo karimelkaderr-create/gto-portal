@@ -797,7 +797,7 @@ class Data {
       if (lv) return { ...base, text:LEAVE_SHORT[lv.type]||lv.type, original:base.text, leave:lv.type }; }
     return o ? { ...base, text:o.text, original:base.text, swapWith:o.with, edited:!!o.edit, editNote:o.edit?o.edit.Note:'' } : base;
   }
-  async notices(){ const rq=(await this.requests()).rows.filter(r=>r.Status==='Approved'), sw=(await this.swaps()).rows.filter(r=>r.Status==='Approved'); const rows=[...rq.map(r=>({id:'L'+r.ID,kind:'Leave',who:r.Name,type:r['Leave Type'],dates:r.dateList,by:r.Name,approvedBy:'General Manager',at:String(r['Stage 2 At']||r['Submitted At']||'')})), ...sw.map(r=>({id:'S'+r.ID,kind:r.Type||'Swap',who:r['Requester Name'],with:r['Teammate Name'],dates:[...new Set([r['Requester Date'],r['Teammate Date']].filter(Boolean))],by:r['Requester Name'],approvedBy:r['Decided By'],at:String(r['Decided At']||''),a:r['Requester Shift'],b:r['Teammate Shift']}))]; rows.sort((x,y)=>x.at<y.at?1:-1); return {rows}; }
+  async notices(){ const rq=(await this.requests()).rows.filter(r=>r.Status==='Approved'), sw=(await this.swaps()).rows.filter(r=>r.Status==='Approved'||(r.Status==='Cancelled'&&r['Decided By'])); const rows=[...rq.map(r=>({id:'L'+r.ID,kind:'Leave',who:r.Name,type:r['Leave Type'],dates:r.dateList,by:r.Name,approvedBy:'General Manager',at:String(r['Stage 2 At']||r['Submitted At']||'')})), ...sw.map(r=>({ref:r.ID,status:r.Status,note:r.Note||'',id:'S'+r.ID+(r.Status==='Cancelled'?'x':''),kind:r.Type||'Swap',who:r['Requester Name'],with:r['Teammate Name'],dates:[...new Set([r['Requester Date'],r['Teammate Date']].filter(Boolean))],by:r['Requester Name'],approvedBy:r['Decided By'],at:String(r['Decided At']||''),a:r['Requester Shift'],b:r['Teammate Shift']}))]; rows.sort((x,y)=>x.at<y.at?1:-1); return {rows}; }
   async people(){ return (await this.access()).rows; }
   async baseShift(person, date){
     const r = await this.rotaFor(date); if (!r) return { text:'', rota:null, released:false };
@@ -2196,9 +2196,25 @@ function noteCard(n, fresh){
   const isL = n.kind==='Leave';
   const title = isL ? `${esc(n.who)} · ${esc(LEAVE_LABEL[n.type]||n.type)}` : `${esc(n.who)} ⇄ ${esc(n.with)} · ${esc(n.kind)}`;
   const detail = isL ? `${noteDates(n.dates)}` : `${noteDates(n.dates)}<br><span class="muted">${esc(String(n.who).split(/\s+/)[0])} ${esc(lbl(n.a))} ⇄ ${esc(String(n.with).split(/\s+/)[0])} ${esc(lbl(n.b))}</span>`;
-  return `<div class="req" style="padding:12px 14px;${fresh?'border-left:3px solid var(--gold)':''}"><div class="row"><b style="font-weight:600">${title}</b><span class="spacer"></span>${fresh?'<span class="chip warn">New</span>':''}<span class="chip ok">Approved</span></div>
+  return `<div class="req" style="padding:12px 14px;${fresh?'border-left:3px solid var(--gold)':''}"><div class="row"><b style="font-weight:600">${title}</b><span class="spacer"></span>${fresh?'<span class="chip warn">New</span>':''}${n.status==='Cancelled'?'<span class="chip bad">Cancelled</span>':'<span class="chip ok">Approved</span>'}</div>
     <div style="margin-top:6px;font-size:14px">${detail}</div>
-    <div class="muted" style="margin-top:6px;font-size:13px">Requested by ${esc(n.by||'')} · Approved by ${esc(n.approvedBy||'')}${n.at?' · '+esc(noteAt(n.at)):''}</div></div>`;
+    <div class="muted" style="margin-top:6px;font-size:13px">Requested by ${esc(n.by||'')} · Approved by ${esc(n.approvedBy||'')}${n.at?' · '+esc(noteAt(n.at)):''}</div>
+    ${n.status==='Cancelled'?`<div class="muted" style="margin-top:4px;font-size:13px">${esc(n.note||'Cancelled')}</div>`:''}
+    ${!isL&&n.status==='Approved'&&n.ref?`<div style="margin-top:10px"><button class="btn sm danger" data-swc="${esc(n.ref)}">Cancel swap</button></div><div class="swc-box" id="swc_${esc(n.ref)}"></div>`:''}</div>`;
+}
+
+function wireSwapCancel(after){
+  document.querySelectorAll('[data-swc]').forEach(b=>b.onclick=()=>{
+    const id=b.dataset.swc, box=$('#swc_'+id); if (!box) return; if (box.innerHTML){ box.innerHTML=''; return; }
+    box.innerHTML=`<div style="background:var(--glass-2);border:1px solid var(--gold);border-radius:12px;padding:12px 14px;margin-top:8px"><b>Cancel this swap?</b><div class="muted" style="margin:4px 0 8px;font-size:13px">The two shifts go back as they were, on the portal and in the rota sheet. Add a reason (shown to the two agents):</div><input class="i" id="swr_${esc(id)}" placeholder="Reason (optional)" style="width:100%;margin-bottom:10px"><div class="row"><button class="btn danger" data-swy="${esc(id)}">Cancel swap</button><button class="btn" data-swn="${esc(id)}">Keep it</button></div></div>`;
+    box.querySelector('[data-swn]').onclick=()=>{ box.innerHTML=''; };
+    box.querySelector('[data-swy]').onclick=async e=>{ const btn=e.target; btn.disabled=true;
+      try { const reason=$('#swr_'+id).value.trim();
+        if (S.D instanceof ApiData){ await S.D.call('POST','swapcancel',{id,reason}); await S.D.swaps(true); S.D.cache.ov=null; S.D.cache.rota=null; await S.D.notices(true); }
+        else { const r=(await S.D.swaps()).rows.find(x=>x.ID===id); if (r){ r.Status='Cancelled'; r.Note='Cancelled by '+S.me.name+(reason?': '+reason:''); } S.D.cache.ov=null; }
+        toast('Swap cancelled'); after();
+      } catch(e){ alertBox(e); btn.disabled=false; } };
+  });
 }
 async function viewNotes(){
   const v=$('#view'); v.innerHTML='<div class="muted">Loading…</div>';
@@ -2206,6 +2222,7 @@ async function viewNotes(){
   v.innerHTML=`<div class="row" style="margin-bottom:12px"><span class="muted">${nNew?`${nNew} new`:'You are all caught up'}</span><span class="spacer"></span>${nNew?'<button class="btn sm" id="nmark">Mark all as read</button>':''}</div>
     ${rows.length?rows.map(n=>noteCard(n,!seen.has(n.id))).join(''):'<div class="card sec muted">Nothing approved yet. Approved leave and swaps will appear here.</div>'}`;
   const b=$('#nmark'); if (b) b.onclick=()=>{ noteMarkAll(rows.map(n=>n.id)); render(); };
+  wireSwapCancel(()=>viewNotes());
 }
 async function homeNotesCard(){
   if (!canNotes(S.me)) return '';
@@ -2506,6 +2523,7 @@ async function viewHome(){
     <p class="discl">The data in the portal is not 100% accurate. If anything looks wrong or you are unsure, please check with your Duty Manager. For a system bug, message Karim Abdelkader directly.</p>`;
   document.querySelectorAll('[data-go]').forEach(el=>el.onclick=()=>{ S.tab=el.dataset.go; render(); });
   { const hm=$('#hmark'); if (hm) hm.onclick=async()=>{ noteMarkAll(((await S.D.notices()).rows||[]).map(n=>n.id)); render(); }; }
+  wireSwapCancel(()=>render());
   if (S.renderId === myRender) await mountBoard($('#board'));
   kbData().then(kb=>{ if (S.renderId !== myRender) return; const seen=kbSeen(); const fresh=(kb.updates||[]).filter(u=>upTime(u)>seen && upWho(u)!==S.me.email && Date.now()-parseTs(upTime(u))<7*864e5);
     if (canFixOffers(S.me)){ const chk=(kb.items||[]).filter(kbNeedsCheck); if (chk.length){ const b=document.createElement('div'); b.className='alert bad'; b.style.cursor='pointer';
