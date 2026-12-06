@@ -1770,15 +1770,15 @@ const addDaysKey=(k,n)=>{ const d=fromKey(k); d.setDate(d.getDate()+n); return d
 async function swapForm(){
   const u=S.me; const mates = await teammates(u); const box=$('#swform'); const where=[u.row.Team,u.role].filter(Boolean).join(' · ');
   if (!mates.length){ box.innerHTML = `<p class="muted" style="margin:0">${u.row.Team?`Nobody else in ${esc(where)} is set up in the portal yet, so there's no one to swap with.`:`Your department isn't set yet. Ask your Duty Manager to add it in Access.`}</p>`; return; }
-  const W=swapWindow(); const tomorrow = W.from; let mode = S.swMode || 'shift';
+  const W0=swapWindow(); const LD = canRaiseForOthers(u) || !!u.admin; const W = LD ? { ...W0, open:true } : W0; const tomorrow = LD ? dkey(new Date()) : W.from; let mode = S.swMode || 'shift';
   const label = m => { const dup = mates.filter(x=>norm(x['Full Name'])===norm(m['Full Name'])).length>1; return String(m['Full Name']).trim() + (dup?' ('+String(m.Email).split('@')[0]+')':''); };
   box.innerHTML = `<p class="muted" style="margin:0 0 10px">Swap with a colleague in your own role and department (${esc(where)}). Your colleague accepts it first, then an approver approves it, then both schedules update.</p>
     <div class="kb-row" role="group" aria-label="Type of swap" style="margin:0 0 6px"><button class="pill" data-m="shift">Shift swap</button><button class="pill" data-m="dayoff">Day-off swap</button></div>
     <p class="muted" id="swhelp" style="margin:6px 0 0;font-size:13.5px"></p>
     <label class="f">Swap with</label><input id="swwho" class="i" list="swlist" placeholder="Type a name to search, or pick from the list" autocomplete="off"><datalist id="swlist">${mates.map(m=>`<option value="${esc(label(m))}"></option>`).join('')}</datalist>
-    <div class="alert ${W.open?'':'bad'}" style="margin:10px 0">${W.open?`You can swap shifts and days off for <b>next week only: ${esc(fmtDate(W.from))} to ${esc(fmtDate(W.to))}</b>. Requests close on <b>${esc(fmtDate(W.cutoff))} at 5:00 PM</b>.`:`Swap requests for the week of ${esc(fmtDate(W.lockedFrom))} are closed (the cut-off was Sunday 5:00 PM). The next window opens on <b>${esc(fmtDate(W.opensOn))}</b> for the week of ${esc(fmtDate(W.from))}.`}</div>
-    <div class="row"><div style="flex:1;min-width:140px"><label class="f" id="swl1">Day</label><input type="date" id="swd1" class="i" value="${tomorrow}" min="${W.from}" max="${W.to}" ${W.open?'':'disabled'}></div>
-    <div style="flex:1;min-width:140px" id="swc2"><label class="f" id="swl2">Their day off</label><input type="date" id="swd2" class="i" value="${addDaysKey(W.from,1)}" min="${W.from}" max="${W.to}" ${W.open?'':'disabled'}></div></div>
+    <div class="alert ${W.open?'':'bad'}" style="margin:10px 0">${LD?`<b>Leader access:</b> you can submit swaps at any time and for any date, including emergencies${W0.open?'':' (the normal window is closed)'}. Your colleague still accepts first, then an approver approves.`:W.open?`You can swap shifts and days off for <b>next week only: ${esc(fmtDate(W.from))} to ${esc(fmtDate(W.to))}</b>. Requests close on <b>${esc(fmtDate(W.cutoff))} at 5:00 PM</b>.`:`Swap requests for the week of ${esc(fmtDate(W.lockedFrom))} are closed (the cut-off was Sunday 5:00 PM). The next window opens on <b>${esc(fmtDate(W.opensOn))}</b> for the week of ${esc(fmtDate(W.from))}.`}</div>
+    <div class="row"><div style="flex:1;min-width:140px"><label class="f" id="swl1">Day</label><input type="date" id="swd1" class="i" value="${tomorrow}" ${LD?'':`min="${W.from}" max="${W.to}"`} ${W.open?'':'disabled'}></div>
+    <div style="flex:1;min-width:140px" id="swc2"><label class="f" id="swl2">Their day off</label><input type="date" id="swd2" class="i" value="${addDaysKey(tomorrow,1)}" ${LD?'':`min="${W.from}" max="${W.to}"`} ${W.open?'':'disabled'}></div></div>
     <div id="swprev" style="margin-top:12px"></div>
     <label class="f">Reason</label><input id="swwhy" class="i" placeholder="Optional">
     <button class="btn primary big" id="swgo" style="margin-top:14px;width:100%" ${W.open?'':'disabled'}>Send swap request</button>`;
@@ -1807,8 +1807,8 @@ async function swapForm(){
   ['swwho','swd1','swd2'].forEach(id=>{ $('#'+id).onchange=preview; $('#'+id).oninput=id==='swwho'?preview:null; });
   paintMode(); await preview();
   $('#swgo').onclick = async () => {
-    const W2=swapWindow(); if (!W2.open) return toast('Swap requests are closed until Monday');
-    const B = find(); const [d1,d2]=dates(); if ([d1,d2].some(x=>!x||x<W2.from||x>W2.to)) return toast('Pick days in next week only');
+    const W2=swapWindow(); if (!W2.open && !LD) return toast('Swap requests are closed until Monday');
+    const B = find(); const [d1,d2]=dates(); if (!LD && [d1,d2].some(x=>!x||x<W2.from||x>W2.to)) return toast('Pick days in next week only');
     if (!B) return toast('Pick a colleague from the list');
     if (!d1||!d2) return toast('Pick the day'+(mode==='shift'?'':'s'));
     if (mode==='dayoff' && d1===d2) return toast('A day-off swap needs two different days');

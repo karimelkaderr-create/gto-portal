@@ -494,7 +494,8 @@ async function doSwap(u, acc, b) {
   if (type === 'Shift swap' && b.myDate !== b.theirDate) bad('A shift swap is for one day. Choose the same date, or use a day-off swap.');
   if (type === 'Day-off swap' && b.myDate === b.theirDate) bad('A day-off swap needs two different days.');
   if (!isKey(b.myDate) || !isKey(b.theirDate)) bad('Pick both days.');
-  if (process.env.SWAP_WINDOW !== 'off') {
+  const leaderSwap = canRaiseForOthers(u) || u.admin; // leaders can submit outside the window (emergencies, fixes), for any date
+  if (process.env.SWAP_WINDOW !== 'off' && !leaderSwap) {
     const w = swapWindow(process.env.SWAP_NOW ? new Date(process.env.SWAP_NOW) : new Date());
     if (!w.open) bad(`Swap requests for the week of ${fmtD(w.lockedFrom)} are closed (the cut-off was Sunday 5:00 PM). The next window opens on Monday ${fmtD(w.opensOn)} for the week of ${fmtD(w.from)}.`);
     if (![b.myDate, b.theirDate].every(x => x >= w.from && x <= w.to)) bad(`Swaps are for next week only, ${fmtD(w.from)} to ${fmtD(w.to)}. Requests close on ${fmtD(w.cutoff)} at 5:00 PM.`);
