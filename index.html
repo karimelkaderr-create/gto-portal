@@ -159,6 +159,7 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
 
 .chip{display:inline-flex;align-items:center;gap:6px;background:var(--glass-2);border:1px solid var(--edge);border-radius:8px;padding:1px 9px;font-size:12.5px;margin:2px 4px 2px 0;white-space:nowrap}
 .chip.ok,.chip.bad,.chip.warn,.chip.info{border-color:transparent}
+.chip.on{border-color:var(--gold)}
 .chip.ok{background:var(--ok-soft);color:var(--ok)}
 .chip.bad{background:var(--bad-soft);color:var(--bad)}
 .chip.warn{background:var(--warn-soft);color:var(--warn)}
@@ -1622,11 +1623,18 @@ async function paintQueue(queue, sel='#queue'){
     parts.push(`<div class="req ${em?'flag':''}">
       <div class="row"><b>${esc(r.Name)}</b><span class="chip ${r['Leave Type']==='Emergency'?'warn':'info'}">${esc(LEAVE_LABEL[r['Leave Type']]||r['Leave Type'])}</span>${statusChip(r.Status)}${em?`<span class="chip bad">Emergency ${st.emerg}+${r.dateList.length} &gt; ${lim}</span>`:''}${over?`<span class="chip bad">Over PTO balance</span>`:''}${r.Exception==='Yes'?`<span class="chip bad">Exception · pre-approved</span>`:''}<span class="spacer"></span><div style="text-align:right"><div class="muted">by ${esc(nm(r['Submitted By']))}</div>${sentLine(r)}</div></div>
       <div class="kv"><span><small>Role</small>${esc(r['Tracker Role']||p['Tracker Role']||p['Portal Role']||'—')}</span><span><small>Queue</small>${esc(qInfo||'—')}</span><span><small>Team leader</small>${esc(tlName||'—')}</span><span><small>Days</small>${r.dateList.length}</span></div>
-      <div style="margin:8px 0">${r.dateList.map(d=>{ const others=(sm[d]||[]).filter(x=>x.role===r['Tracker Role'] && norm(x.name)!==norm(r.Name)); return `<span class="chip ${others.length>=3?'warn':''}">${fmtDate(d)}: <b>${others.length}</b> already off</span>`; }).join('')}</div>
+      <div style="margin:8px 0">${r.dateList.map(d=>{ const others=(sm[d]||[]).filter(x=>x.status==='Approved' && x.role===r['Tracker Role'] && norm(x.name)!==norm(r.Name)); return `<button type="button" class="chip offchip ${others.length>=3?'warn':''}" data-off="${esc(d)}" data-rid="${esc(r.ID)}" style="cursor:pointer;font:inherit" title="Click to see who is off">${fmtDate(d)}: <b>${others.length}</b> already off ▾</button>`; }).join('')}</div><div class="offlist" id="ol_${esc(r.ID)}"></div>
       ${r.Exception==='Yes'?`<div class="alert warn" style="margin:8px 0"><b>Exception request.</b> ${esc(r['Exception Note']||'Team is over its holiday capacity on these days.')}</div>`:''}<div class="muted">PTO balance: ${ptoLeft==null?'—':+ptoLeft.toFixed(1)} days left before this request · Emergency used ${st.emerg}/${lim}${r.Reason?` · Reason: ${esc(r.Reason)}`:''}${r['Stage 1 By']?` · Manager approved: ${esc(nm(r['Stage 1 By']))}`:''}</div>
       <div class="row" style="margin-top:10px"><input class="i" style="flex:1;min-width:160px" placeholder="Note (optional)" id="n_${r.ID}"><button class="btn primary" data-ap="${r.ID}">Approve</button><button class="btn danger" data-rj="${r.ID}">Reject</button></div></div>`);
   }
   $(sel).innerHTML = parts.join('');
+  document.querySelectorAll('.offchip').forEach(b=>b.onclick=()=>{
+    const r=queue.find(x=>x.ID===b.dataset.rid); const box=$('#ol_'+b.dataset.rid); if (!r||!box) return; const d=b.dataset.off;
+    if (box.dataset.d===d && box.innerHTML){ box.innerHTML=''; box.dataset.d=''; b.parentNode.querySelectorAll('.offchip').forEach(c=>c.classList.remove('on')); return; }
+    b.parentNode.querySelectorAll('.offchip').forEach(c=>c.classList.toggle('on',c===b)); box.dataset.d=d;
+    const list=(sm[d]||[]).filter(x=>x.status==='Approved' && x.role===r['Tracker Role'] && norm(x.name)!==norm(r.Name));
+    box.innerHTML=`<div style="background:var(--glass-2);border:1px solid var(--gold);border-radius:12px;padding:10px 14px;margin:0 0 8px"><b style="color:var(--gold);font-size:13.5px">${esc(fmtDate(d))} · ${esc(r['Tracker Role']||'')} · ${list.length} off</b>${list.length?list.map(x=>`<div class="row" style="padding:5px 0;border-top:1px solid var(--edge);font-size:13.5px"><b style="font-weight:600">${esc(x.name)}</b><span class="muted">${esc(LEAVE_LABEL[x.type]||x.type)}</span><span class="spacer"></span><span class="chip ok">Approved</span></div>`).join(''):'<div class="muted" style="margin-top:4px">Nobody else in this role is off.</div>'}</div>`;
+  });
   document.querySelectorAll('[data-ap],[data-rj]').forEach(b=>b.onclick=async()=>{
     const id=b.dataset.ap||b.dataset.rj; const ok=!!b.dataset.ap; const note=$('#n_'+id).value.trim(); b.disabled=true;
     try { await decide(id, ok, note); toast(ok?'Approved':'Rejected'); } catch(e){ alertBox(e); }
