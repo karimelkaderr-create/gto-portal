@@ -792,16 +792,16 @@ class Data {
   async shiftFor(person, date){
     const base = await this.baseShift(person, date);
     const o = person.Email ? (await this.overrides()).get(person.Email+'|'+dkey(date)) : null;
-    if (!o){ let lv=null; try { lv = await this.leaveOn(person, date); } catch(e){}
+    if (!o && base.released){ let lv=null; try { lv = await this.leaveOn(person, date); } catch(e){}  /* only for weeks whose rota is released */
       if (lv) return { ...base, text:LEAVE_SHORT[lv.type]||lv.type, original:base.text, leave:lv.type }; }
     return o ? { ...base, text:o.text, original:base.text, swapWith:o.with, edited:!!o.edit, editNote:o.edit?o.edit.Note:'' } : base;
   }
   async notices(){ const rq=(await this.requests()).rows.filter(r=>r.Status==='Approved'), sw=(await this.swaps()).rows.filter(r=>r.Status==='Approved'); const rows=[...rq.map(r=>({id:'L'+r.ID,kind:'Leave',who:r.Name,type:r['Leave Type'],dates:r.dateList,by:r.Name,approvedBy:'General Manager',at:String(r['Stage 2 At']||r['Submitted At']||'')})), ...sw.map(r=>({id:'S'+r.ID,kind:r.Type||'Swap',who:r['Requester Name'],with:r['Teammate Name'],dates:[...new Set([r['Requester Date'],r['Teammate Date']].filter(Boolean))],by:r['Requester Name'],approvedBy:r['Decided By'],at:String(r['Decided At']||''),a:r['Requester Shift'],b:r['Teammate Shift']}))]; rows.sort((x,y)=>x.at<y.at?1:-1); return {rows}; }
   async people(){ return (await this.access()).rows; }
   async baseShift(person, date){
-    const r = await this.rotaFor(date); if (!r) return { text:'', rota:null };
+    const r = await this.rotaFor(date); if (!r) return { text:'', rota:null, released:false };
     if (!r.idx){ r.idx = buildRotaIndex(await this.people(), r.people); }
-    const p = matchRota(person, r.people, r.idx); return { text: p ? (p.days[dkey(date)]||'') : '', rota:p };
+    const p = matchRota(person, r.people, r.idx); return { text: p ? (p.days[dkey(date)]||'') : '', rota:p, released:true };
   }
 }
 function parseTs(v){ if (typeof v==='number') return new Date(Math.round((v-25569)*864e5) + new Date().getTimezoneOffset()*6e4); return new Date(String(v)); }
