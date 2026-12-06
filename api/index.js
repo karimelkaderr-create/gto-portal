@@ -578,7 +578,14 @@ const colLetters = n => { let t = '', x = n + 1; while (x > 0) { const m = (x - 
 const cellAddr = (r, c) => colLetters(c) + (r + 1);
 const wsOf = async (url, sheet) => `${await book(url)}/worksheets('${encodeURIComponent(sheet.replace(/'/g, "''"))}')`;
 async function readCell(url, sheet, r, c) { return (await g('GET', `${await wsOf(url, sheet)}/range(address='${cellAddr(r, c)}')?$select=values`)).values[0][0]; }
+// Locked rota: when ROTA_FLOW_URL is set (a Power Automate flow that runs the Office Script in docs/rota-lock-flow.md), every rota write goes through it,
+// so the script can unprotect the tab with its own password, write the cell and lock it again. The password never touches this code.
+async function writeCellViaFlow(sheet, a, v, mark) {
+  const res = await fetch(process.env.ROTA_FLOW_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(process.env.ROTA_FLOW_KEY ? { 'x-api-key': process.env.ROTA_FLOW_KEY } : {}) }, body: JSON.stringify({ sheet, address: a, value: String(v ?? ''), mark: !!mark }) });
+  if (!res.ok) throw new Error(`The rota flow answered ${res.status}: ${(await res.text().catch(() => '')).slice(0, 120)}`);
+}
 async function writeCell(url, sheet, r, c, v, mark) {
+  if (process.env.ROTA_FLOW_URL && url === URLS.rota) return writeCellViaFlow(sheet, cellAddr(r, c), v, mark);
   const w = await wsOf(url, sheet), a = cellAddr(r, c);
   await g('PATCH', `${w}/range(address='${a}')`, { values: [[v]] });
   if (mark) { try { await g('PATCH', `${w}/range(address='${a}')/format/fill`, { color: '#FFF2CC' }); } catch (e) { /* colour is only a visual hint */ } }
