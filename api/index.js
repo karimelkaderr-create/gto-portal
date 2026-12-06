@@ -553,6 +553,22 @@ async function doSwapCancel(u, acc, b) {
   await setRow(URLS.portal, T.swap, r._i, t.headers.map(k => r[k] ?? '')); forget('swaps');
   return { ok: true, reverted };
 }
+async function doRotaDiag(u, acc, b) { // admin only: finds out why a rota write is refused. Writes the same value back to one cell, changes nothing.
+  if (!u.admin) deny('Admins only.');
+  const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.');
+  const A = acc.rows.find(x => x.Email === r['Requester Email']); const out = {};
+  const loc = await rotaLocate(A, r['Requester Date'], new Map()); out.cell = { sheet: loc.sheet, address: cellAddr(loc.r, loc.c) };
+  const w = await wsOf(URLS.rota, loc.sheet); const a = out.cell.address;
+  const tryIt = async (label, fn) => { try { out[label] = await fn(); } catch (e) { out[label] = 'ERROR ' + e.message; } };
+  await tryIt('sheetProtection', async () => (await g('GET', `${w}/protection`)).protected);
+  await tryIt('cellLocked', async () => (await g('GET', `${w}/range(address='${a}')/format/protection`)).locked);
+  await tryIt('value', async () => (await g('GET', `${w}/range(address='${a}')?$select=values,formulas,valueTypes`)));
+  const v = await readCell(URLS.rota, loc.sheet, loc.r, loc.c);
+  await tryIt('writeSameValue_withSession', async () => { await g('PATCH', `${w}/range(address='${a}')`, { values: [[v]] }); return 'ok'; });
+  await tryIt('writeSameValue_noSession', async () => { await g('PATCH', `${w}/range(address='${a}')`, { values: [[v]] }, 0, true); return 'ok'; });
+  await tryIt('writeSameFormula', async () => { await g('PATCH', `${w}/range(address='${a}')`, { formulas: [[v]] }, 0, true); return 'ok'; });
+  return out;
+}
 async function doSwapMate(u, b) {
   const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.');
   if (r['Teammate Email'] !== u.email) deny('Only the colleague this swap was sent to can answer it.');
@@ -1461,6 +1477,7 @@ export default async function handler(req, res) {
       case 'swap': out = await doSwap(u, acc, b); break;
       case 'swapmate': out = await doSwapMate(u, b); break;
       case 'swapcancel': out = await doSwapCancel(u, acc, b); break;
+      case 'rotadiag': out = await doRotaDiag(u, acc, b); break;
       case 'migrateleaves': out = await doMigrateLeaves(u, acc, b); break;
       case 'aux': out = await doAux(u, acc, b); break;
       case 'auxdelete': out = await doAuxDelete(u, acc, b); break;
