@@ -1497,7 +1497,7 @@ async function slotMap(){
   return map;
 }
 async function pendingForMe(){ return (await approvalQueue()).length; }
-async function swapQueue(){ if (!canSwaps(S.me)) return []; return (await S.D.swaps()).rows.filter(r=>r.Status==='Pending' && swapAccepted(r) && r['Requester Email']!==S.me.email && r['Teammate Email']!==S.me.email); }
+async function swapQueue(){ if (!canSwaps(S.me)) return []; return (await S.D.swaps()).rows.filter(r=>r.Status==='Pending' && swapAccepted(r)); }
 async function approvalQueue(){
   const u=S.me; const reqs=(await S.D.requests()).rows; const acc=(await S.D.access()).rows;
   const mgrOf = e => (acc.find(r=>r.Email===e)||{})['Manager Email'];

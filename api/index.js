@@ -575,7 +575,7 @@ async function doSwapMate(u, b) {
 async function doSwapUpdate(u, b, decide) {
   const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.'); if (r.Status !== 'Pending') bad('This swap is no longer pending.');
   let patch;
-  if (decide) { if (!canApproveSwaps(u)) deny('You are not set up to approve swaps. Ask a portal admin.'); if ([r['Requester Email'], r['Teammate Email']].includes(u.email)) deny("You can't approve a swap you're part of."); if (!swapAccepted(r)) bad('The colleague has not accepted this swap yet.'); patch = { Status: b.ok ? 'Approved' : 'Declined', 'Decided By': u.email, 'Decided At': new Date().toISOString(), Note: String(b.note || '').slice(0, 300) }; }
+  if (decide) { if (!canApproveSwaps(u)) deny('You are not set up to approve swaps. Ask a portal admin.'); if (!swapAccepted(r)) bad('The colleague has not accepted this swap yet.'); patch = { Status: b.ok ? 'Approved' : 'Declined', 'Decided By': u.email, 'Decided At': new Date().toISOString(), Note: String(b.note || '').slice(0, 300) }; }
   else { if (r['Requester Email'] !== u.email) deny(); patch = { Status: 'Cancelled' }; }
   Object.assign(r, patch); await setRow(URLS.portal, T.swap, r._i, t.headers.map(k => r[k] ?? ''));
   if (decide && b.ok) { const acc = await loadAccessRaw(); const st = await syncSwap(t, r, acc, u.email); return { ok: true, rota: st === 'Yes' ? 'written' : st === 'Test' ? 'test' : 'failed', rotaDetail: /^Failed/.test(st) ? st : undefined }; }
