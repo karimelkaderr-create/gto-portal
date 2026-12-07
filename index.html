@@ -797,7 +797,7 @@ class Data {
       if (lv) return { ...base, text:LEAVE_SHORT[lv.type]||lv.type, original:base.text, leave:lv.type }; }
     return o ? { ...base, text:o.text, original:base.text, swapWith:o.with, edited:!!o.edit, editNote:o.edit?o.edit.Note:'' } : base;
   }
-  async notices(){ const rq=(await this.requests()).rows.filter(r=>r.Status==='Approved'), sw=(await this.swaps()).rows.filter(r=>r.Status==='Approved'||(r.Status==='Cancelled'&&r['Decided By'])); const rows=[...rq.map(r=>({id:'L'+r.ID,kind:'Leave',who:r.Name,type:r['Leave Type'],dates:r.dateList,by:r.Name,approvedBy:'General Manager',at:String(r['Stage 2 At']||r['Submitted At']||'')})), ...sw.map(r=>({ref:r.ID,status:r.Status,note:r.Note||'',id:'S'+r.ID+(r.Status==='Cancelled'?'x':''),kind:r.Type||'Swap',who:r['Requester Name'],with:r['Teammate Name'],dates:[...new Set([r['Requester Date'],r['Teammate Date']].filter(Boolean))],by:r['Requester Name'],approvedBy:r['Decided By'],at:String(r['Decided At']||''),a:r['Requester Shift'],b:r['Teammate Shift']}))]; rows.sort((x,y)=>x.at<y.at?1:-1); return {rows}; }
+  async notices(){ const rq=(await this.requests()).rows.filter(r=>r.Status==='Approved'||r.Status==='Rejected'), sw=(await this.swaps()).rows.filter(r=>r.Status==='Approved'||(r.Status==='Cancelled'&&r['Decided By'])); const rows=[...rq.map(r=>({ref:r.ID,status:r.Status,note:r['Stage 2 Note']||'',id:'L'+r.ID+(r.Status==='Rejected'?'r':''),kind:'Leave',who:r.Name,type:r['Leave Type'],dates:r.dateList,by:r.Name,approvedBy:'General Manager',at:String(r['Stage 2 At']||r['Submitted At']||'')})), ...sw.map(r=>({ref:r.ID,status:r.Status,note:r.Note||'',id:'S'+r.ID+(r.Status==='Cancelled'?'x':''),kind:r.Type||'Swap',who:r['Requester Name'],with:r['Teammate Name'],dates:[...new Set([r['Requester Date'],r['Teammate Date']].filter(Boolean))],by:r['Requester Name'],approvedBy:r['Decided By'],at:String(r['Decided At']||''),a:r['Requester Shift'],b:r['Teammate Shift']}))]; rows.sort((x,y)=>x.at<y.at?1:-1); return {rows}; }
   async people(){ return (await this.access()).rows; }
   async baseShift(person, date){
     const r = await this.rotaFor(date); if (!r) return { text:'', rota:null, released:false };
@@ -1499,6 +1499,16 @@ async function slotMap(){
 }
 async function pendingForMe(){ return (await approvalQueue()).length; }
 async function swapQueue(){ if (!canSwaps(S.me)) return []; return (await S.D.swaps()).rows.filter(r=>r.Status==='Pending' && swapAccepted(r)); }
+function lastApprovedLine(st, r){
+  const first=[...r.dateList].sort()[0], lastD=[...r.dateList].sort().slice(-1)[0];
+  const days=[...new Set(st.mine.filter(x=>x.approved && !x.cancelled && x.date && x.type!=='Holiday Cancellation').map(x=>x.date))].sort();
+  const block=(arr,fromEnd)=>{ if (!arr.length) return null; const out=[fromEnd?arr[arr.length-1]:arr[0]]; for (let i=1;i<arr.length;i++){ const cur=fromEnd?arr[arr.length-1-i]:arr[i]; const prev=out[out.length-1]; const gap=Math.abs((fromKey(prev)-fromKey(cur))/864e5); if (gap<=1) out.push(cur); else break; } return out.sort(); };
+  const f=d=>fmtDate(d);
+  const rng=a=>a.length===1?f(a[0]):f(a[0])+' to '+f(a[a.length-1])+' ('+a.length+' days)';
+  const b=block(days.filter(d=>d<first),true), a=block(days.filter(d=>d>lastD),false);
+  if (!b&&!a) return '<div class="muted" style="margin-top:4px">No other approved leave on record.</div>';
+  return `<div class="muted" style="margin-top:4px">${b?`Last approved leave: <b style="color:var(--ink,inherit)">${esc(rng(b))}</b>`:''}${b&&a?' · ':''}${a?`Next approved leave: <b style="color:var(--ink,inherit)">${esc(rng(a))}</b>`:''}</div>`;
+}
 async function approvalQueue(){
   const u=S.me; const reqs=(await S.D.requests()).rows; const acc=(await S.D.access()).rows;
   const mgrOf = e => (acc.find(r=>r.Email===e)||{})['Manager Email'];
@@ -1625,7 +1635,7 @@ async function paintQueue(queue, sel='#queue'){
       <div class="row"><b>${esc(r.Name)}</b><span class="chip ${r['Leave Type']==='Emergency'?'warn':'info'}">${esc(LEAVE_LABEL[r['Leave Type']]||r['Leave Type'])}</span>${statusChip(r.Status)}${em?`<span class="chip bad">Emergency ${st.emerg}+${r.dateList.length} &gt; ${lim}</span>`:''}${over?`<span class="chip bad">Over PTO balance</span>`:''}${r.Exception==='Yes'?`<span class="chip bad">Exception · pre-approved</span>`:''}<span class="spacer"></span><div style="text-align:right"><div class="muted">by ${esc(nm(r['Submitted By']))}</div>${sentLine(r)}</div></div>
       <div class="kv"><span><small>Role</small>${esc(r['Tracker Role']||p['Tracker Role']||p['Portal Role']||'—')}</span><span><small>Queue</small>${esc(qInfo||'—')}</span><span><small>Team leader</small>${esc(tlName||'—')}</span><span><small>Days</small>${r.dateList.length}</span></div>
       <div style="margin:8px 0">${r.dateList.map(d=>{ const others=(sm[d]||[]).filter(x=>x.status==='Approved' && x.role===r['Tracker Role'] && norm(x.name)!==norm(r.Name)); return `<button type="button" class="chip offchip ${others.length>=3?'warn':''}" data-off="${esc(d)}" data-rid="${esc(r.ID)}" style="cursor:pointer;font:inherit" title="Click to see who is off">${fmtDate(d)}: <b>${others.length}</b> already off ▾</button>`; }).join('')}</div><div class="offlist" id="ol_${esc(r.ID)}"></div>
-      ${r.Exception==='Yes'?`<div class="alert warn" style="margin:8px 0"><b>Exception request.</b> ${esc(r['Exception Note']||'Team is over its holiday capacity on these days.')}</div>`:''}<div class="muted">PTO balance: ${ptoLeft==null?'—':+ptoLeft.toFixed(1)} days left before this request · Emergency used ${st.emerg}/${lim}${r.Reason?` · Reason: ${esc(r.Reason)}`:''}${r['Stage 1 By']?` · Manager approved: ${esc(nm(r['Stage 1 By']))}`:''}</div>
+      ${r.Exception==='Yes'?`<div class="alert warn" style="margin:8px 0"><b>Exception request.</b> ${esc(r['Exception Note']||'Team is over its holiday capacity on these days.')}</div>`:''}${lastApprovedLine(st,r)}<div class="muted">PTO balance: ${ptoLeft==null?'—':+ptoLeft.toFixed(1)} days left before this request · Emergency used ${st.emerg}/${lim}${r.Reason?` · Reason: ${esc(r.Reason)}`:''}${r['Stage 1 By']?` · Manager approved: ${esc(nm(r['Stage 1 By']))}`:''}</div>
       <div class="row" style="margin-top:10px"><input class="i" style="flex:1;min-width:160px" placeholder="Note (optional)" id="n_${r.ID}"><button class="btn primary" data-ap="${r.ID}">Approve</button><button class="btn danger" data-rj="${r.ID}">Reject</button></div></div>`);
   }
   $(sel).innerHTML = parts.join('');
@@ -2197,13 +2207,28 @@ function noteCard(n, fresh){
   const isL = n.kind==='Leave';
   const title = isL ? `${esc(n.who)} · ${esc(LEAVE_LABEL[n.type]||n.type)}` : `${esc(n.who)} ⇄ ${esc(n.with)} · ${esc(n.kind)}`;
   const detail = isL ? `${noteDates(n.dates)}` : `${noteDates(n.dates)}<br><span class="muted">${esc(String(n.who).split(/\s+/)[0])} ${esc(lbl(n.a))} ⇄ ${esc(String(n.with).split(/\s+/)[0])} ${esc(lbl(n.b))}</span>`;
-  return `<div class="req" style="padding:12px 14px;${fresh?'border-left:3px solid var(--gold)':''}"><div class="row"><b style="font-weight:600">${title}</b><span class="spacer"></span>${fresh?'<span class="chip warn">New</span>':''}${n.status==='Cancelled'?'<span class="chip bad">Cancelled</span>':'<span class="chip ok">Approved</span>'}</div>
+  return `<div class="req" style="padding:12px 14px;${fresh?'border-left:3px solid var(--gold)':''}"><div class="row"><b style="font-weight:600">${title}</b><span class="spacer"></span>${fresh?'<span class="chip warn">New</span>':''}${n.status==='Cancelled'?'<span class="chip bad">Cancelled</span>':n.status==='Rejected'?'<span class="chip bad">Rejected</span>':'<span class="chip ok">Approved</span>'}</div>
     <div style="margin-top:6px;font-size:14px">${detail}</div>
-    <div class="muted" style="margin-top:6px;font-size:13px">Requested by ${esc(n.by||'')} · Approved by ${esc(n.approvedBy||'')}${n.at?' · '+esc(noteAt(n.at)):''}</div>
-    ${n.status==='Cancelled'?`<div class="muted" style="margin-top:4px;font-size:13px">${esc(n.note||'Cancelled')}</div>`:''}
+    <div class="muted" style="margin-top:6px;font-size:13px">Requested by ${esc(n.by||'')} · ${n.status==='Rejected'?'Rejected':'Approved'} by ${esc(n.approvedBy||'')}${n.at?' · '+esc(noteAt(n.at)):''}</div>
+    ${n.status==='Cancelled'||n.status==='Rejected'?`<div class="muted" style="margin-top:4px;font-size:13px">${esc(n.note||'Cancelled')}</div>`:''}
+    ${isL&&n.ref&&(n.status==='Approved'||n.status==='Rejected')?`<div style="margin-top:10px"><button class="btn sm" data-ulv="${esc(n.ref)}">↩ Undo (send back for review)</button></div><div class="swc-box" id="ulv_${esc(n.ref)}"></div>`:''}
     ${!isL&&n.status==='Approved'&&n.ref?`<div style="margin-top:10px"><button class="btn sm danger" data-swc="${esc(n.ref)}">Cancel swap</button></div><div class="swc-box" id="swc_${esc(n.ref)}"></div>`:''}</div>`;
 }
 
+
+function wireUndoLeave(after){
+  document.querySelectorAll('[data-ulv]').forEach(b=>b.onclick=()=>{
+    const id=b.dataset.ulv, box=$('#ulv_'+id); if (!box) return; if (box.innerHTML){ box.innerHTML=''; return; }
+    box.innerHTML=`<div style="background:var(--glass-2);border:1px solid var(--gold);border-radius:12px;padding:12px 14px;margin-top:8px"><b>Send this request back for review?</b><div class="muted" style="margin:4px 0 8px;font-size:13px">It returns to the approval queue for a new decision. If it was approved, the days leave the schedule until it is approved again. Add a note (optional):</div><input class="i" id="ulr_${esc(id)}" placeholder="Note (optional)" style="width:100%;margin-bottom:10px"><div class="row"><button class="btn primary" data-uly="${esc(id)}">Send back</button><button class="btn" data-uln="${esc(id)}">Keep as is</button></div></div>`;
+    box.querySelector('[data-uln]').onclick=()=>{ box.innerHTML=''; };
+    box.querySelector('[data-uly]').onclick=async e=>{ const btn=e.target; btn.disabled=true;
+      try { const reason=$('#ulr_'+id).value.trim();
+        if (S.D instanceof ApiData){ await S.D.call('POST','undoleave',{id,reason}); await S.D.load(['req','tracker']); S.D._lv=null; S.D.cache.ov=null; await S.D.notices(true); }
+        else { const r=(await S.D.requests()).rows.find(x=>x.ID===id); if (r){ r.Status='Pending GM'; r['Stage 2 Note']='Sent back for review by '+S.me.name+(reason?': '+reason:''); } }
+        toast('Sent back for review'); after();
+      } catch(e){ alertBox(e); btn.disabled=false; } };
+  });
+}
 function wireSwapCancel(after){
   document.querySelectorAll('[data-swc]').forEach(b=>b.onclick=()=>{
     const id=b.dataset.swc, box=$('#swc_'+id); if (!box) return; if (box.innerHTML){ box.innerHTML=''; return; }
@@ -2223,7 +2248,7 @@ async function viewNotes(){
   v.innerHTML=`<div class="row" style="margin-bottom:12px"><span class="muted">${nNew?`${nNew} new`:'You are all caught up'}</span><span class="spacer"></span>${nNew?'<button class="btn sm" id="nmark">Mark all as read</button>':''}</div>
     ${rows.length?rows.map(n=>noteCard(n,!seen.has(n.id))).join(''):'<div class="card sec muted">Nothing approved yet. Approved leave and swaps will appear here.</div>'}`;
   const b=$('#nmark'); if (b) b.onclick=()=>{ noteMarkAll(rows.map(n=>n.id)); render(); };
-  wireSwapCancel(()=>viewNotes());
+  wireSwapCancel(()=>viewNotes()); wireUndoLeave(()=>viewNotes());
 }
 async function homeNotesCard(){
   if (!canNotes(S.me)) return '';
@@ -2524,7 +2549,7 @@ async function viewHome(){
     <p class="discl">The data in the portal is not 100% accurate. If anything looks wrong or you are unsure, please check with your Duty Manager. For a system bug, message Karim Abdelkader directly.</p>`;
   document.querySelectorAll('[data-go]').forEach(el=>el.onclick=()=>{ S.tab=el.dataset.go; render(); });
   { const hm=$('#hmark'); if (hm) hm.onclick=async()=>{ noteMarkAll(((await S.D.notices()).rows||[]).map(n=>n.id)); render(); }; }
-  wireSwapCancel(()=>render());
+  wireSwapCancel(()=>render()); wireUndoLeave(()=>render());
   if (S.renderId === myRender) await mountBoard($('#board'));
   kbData().then(kb=>{ if (S.renderId !== myRender) return; const seen=kbSeen(); const fresh=(kb.updates||[]).filter(u=>upTime(u)>seen && upWho(u)!==S.me.email && Date.now()-parseTs(upTime(u))<7*864e5);
     if (canFixOffers(S.me)){ const chk=(kb.items||[]).filter(kbNeedsCheck); if (chk.length){ const b=document.createElement('div'); b.className='alert bad'; b.style.cursor='pointer';

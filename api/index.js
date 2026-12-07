@@ -298,8 +298,8 @@ async function readData(u, acc, parts) {
   if (want('notices') && yes(u.row['Leave & swap notifications'])) jobs.push(safe('Scheduling updates', Promise.all([loadRequests(), loadSwaps(), loadTracker()]).then(([rq, sw]) => {
     const nm = e => { const p = acc.rows.find(x => x.Email === e); return p ? p['Full Name'] : e; };
     const items = [];
-    for (const r of rq.rows) if (r.Status === 'Approved' && !/cancellation/i.test(r['Leave Type'] || '')) items.push({ id: 'L' + r.ID, kind: 'Leave', who: r.Name, type: r['Leave Type'], dates: r.dateList, by: nm(r['Submitted By']) || r.Name, approvedBy: nm(r['Stage 2 By']) || nm(r['Stage 1 By']), at: String(r['Stage 2 At'] || r['Stage 1 At'] || r['Submitted At'] || '') });
-    for (const r of sw.rows) if (r.Status === 'Approved' || (r.Status === 'Cancelled' && r['Decided By'])) items.push({ ref: r.ID, status: r.Status, note: r.Status === 'Cancelled' ? r.Note : '', id: 'S' + r.ID + (r.Status === 'Cancelled' ? 'x' : ''), kind: r.Type || 'Swap', who: r['Requester Name'], with: r['Teammate Name'], dates: [...new Set([r['Requester Date'], r['Teammate Date']].filter(Boolean))], by: r['Requester Name'], approvedBy: nm(r['Decided By']) || r['Decided By'], at: String(r['Decided At'] || ''), a: r['Requester Shift'], b: r['Teammate Shift'] });
+    for (const r of rq.rows) if ((r.Status === 'Approved' || r.Status === 'Rejected') && !/cancellation/i.test(r['Leave Type'] || '')) items.push({ ref: r.ID, status: r.Status, note: r.Status === 'Rejected' ? (r['Stage 2 Note'] || r['Stage 1 Note'] || '') : '', id: 'L' + r.ID + (r.Status === 'Rejected' ? 'r' : ''), kind: 'Leave', who: r.Name, type: r['Leave Type'], dates: r.dateList, by: nm(r['Submitted By']) || r.Name, approvedBy: nm(r['Stage 2 By']) || nm(r['Stage 1 By']), at: String((r.Status === 'Rejected' ? (r['Stage 2 At'] || r['Stage 1 At']) : (r['Stage 2 At'] || r['Stage 1 At'])) || r['Submitted At'] || '') });
+    for (const r of sw.rows) if (r.Status === 'Approved' || (r.Status === 'Cancelled' && r['Decided By']) || (r.Status === 'Declined' && r['Decided By'])) items.push({ ref: r.ID, status: r.Status === 'Declined' ? 'Rejected' : r.Status, note: r.Status === 'Approved' ? '' : r.Note, id: 'S' + r.ID + (r.Status === 'Cancelled' ? 'x' : r.Status === 'Declined' ? 'r' : ''), kind: r.Type || 'Swap', who: r['Requester Name'], with: r['Teammate Name'], dates: [...new Set([r['Requester Date'], r['Teammate Date']].filter(Boolean))], by: r['Requester Name'], approvedBy: nm(r['Decided By']) || r['Decided By'], at: String(r['Decided At'] || ''), a: r['Requester Shift'], b: r['Teammate Shift'] });
     items.sort((x, y) => (x.at < y.at ? 1 : -1)); out.notices = { rows: items.slice(0, 80) };
   })));
   if (want('aux')) jobs.push(safe('Aux outages', loadAux().then(t => { out.aux = { rows: (seesAll(u) ? t.rows : t.rows.filter(r => r.Email === u.email || (u.role === 'Team Leader' && team.has(r.Email)))).map(r => ({ ID: r.ID, Email: r.Email, Name: r.Name, Date: r['Shift Date'], Reason: r.Reason, From: r.From, To: r.To, Minutes: r.Minutes, Note: r.Note, 'Logged By Name': r['Logged By Name'], 'Logged By': r['Logged By'] })) }; })));
@@ -569,6 +569,28 @@ async function doRotaDiag(u, acc, b) { // admin only: finds out why a rota write
   await tryIt('writeSameValue_noSession', async () => { await g('PATCH', `${w}/range(address='${a}')`, { values: [[v]] }, 0, true); return 'ok'; });
   await tryIt('writeSameFormula', async () => { await g('PATCH', `${w}/range(address='${a}')`, { formulas: [[v]] }, 0, true); return 'ok'; });
   return out;
+}
+async function doUndoLeave(u, acc, b) {
+  if (!(u.admin || yes(u.row['Leave & swap notifications']))) deny('Only people who see Scheduling Updates can undo a decision.');
+  const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Request not found.');
+  if (!['Approved', 'Rejected'].includes(r.Status)) bad('Only an approved or rejected request can be sent back.');
+  if (/cancellation/i.test(r['Leave Type'] || '')) bad('Holiday cancellations cannot be sent back from here.');
+  const was = r.Status, reason = String(b.reason || '').trim().slice(0, 200), now = new Date().toISOString();
+  let rows = false;
+  if (!isTestMode(await loadSettings())) {
+    // put the Leaves Tracker rows for these days back to blank (pending), so the schedule stops showing them
+    const tr = await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers; const col = n => H.find(h => h.toLowerCase() === n.toLowerCase());
+    const sc = col('Status'), nc = col('Name'), vc = col('Vacation Date');
+    if (sc && nc && vc) {
+      const hits = tr.rows.filter(x => norm(x[nc]) === norm(r.Name) && /^(approved|rejected)$/i.test(String(x[sc] ?? '').trim()) && (() => { const d = parseDateCell(x[vc]); return d && r.dateList.includes(dkey(d)); })());
+      for (const x of hits) await setTableCell(URLS.tracker, TRACKER_TABLE, x._i, H, sc, '');
+      rows = hits.length > 0; forget('tracker'); forget('balance');
+    }
+  }
+  const stage1Done = !!r['Stage 1 By'];
+  await updateReq(t, r, { Status: stage1Done ? 'Pending GM' : 'Pending Manager', 'Stage 2 By': '', 'Stage 2 At': '', 'Stage 2 Note': `Sent back for review by ${u.name || u.email} (was ${was})${reason ? ': ' + reason : ''}`, 'Written To Tracker': '', ...(rows ? { 'Tracker Rows': 'Yes' } : {}) });
+  await syncLog('request', r.ID, `Sent back: ${r.Name}, ${r['Leave Type']}`, 'Ok', `Was ${was}`, u.email);
+  return { ok: true, status: stage1Done ? 'Pending GM' : 'Pending Manager' };
 }
 async function doSwapMate(u, b) {
   const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.');
@@ -1478,6 +1500,7 @@ export default async function handler(req, res) {
       case 'swap': out = await doSwap(u, acc, b); break;
       case 'swapmate': out = await doSwapMate(u, b); break;
       case 'swapcancel': out = await doSwapCancel(u, acc, b); break;
+      case 'undoleave': out = await doUndoLeave(u, acc, b); break;
       case 'rotadiag': out = await doRotaDiag(u, acc, b); break;
       case 'balpeek': { if (!u.admin) deny('Admins only.'); const v = await sheetValues(URLS.tracker, BALANCE_SHEET); out = { headers: v[0], sample: v.slice(1, 6) }; break; }
       case 'migrateleaves': out = await doMigrateLeaves(u, acc, b); break;
@@ -1512,7 +1535,7 @@ export default async function handler(req, res) {
       case 'golive': out = await doGoLive(u, b); break;
       default: throw new HttpError(404, 'Unknown request.');
     }
-    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
+    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], undoleave: ['req', 'tracker'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(out);
   } catch (e) {
