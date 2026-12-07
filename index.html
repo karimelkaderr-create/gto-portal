@@ -1479,7 +1479,8 @@ async function leaveStats(person){
   const pendingDays = reqs.reduce((a,r)=>a+r.dateList.length,0);
   const ptoPending = reqs.filter(r=>['Holiday','Emergency'].includes(r['Leave Type'])).reduce((a,r)=>a+r.dateList.length,0);
   const b = keys.map(k=>bal[k]).find(Boolean); const allowance = b ? b.allowance : null;
-  return { mine, consumed, emerg, pendingDays, ptoPending, allowance, remaining: allowance==null?null:allowance-consumed, b };
+  const sheetRem = b && typeof b.remaining==='number' ? b.remaining : null; // Balance sheet 'Remaining Allowance' (already includes emergencies)
+  return { mine, consumed, emerg, pendingDays, ptoPending, allowance, remaining: sheetRem!=null ? sheetRem : (allowance==null?null:allowance-consumed), b };
 }
 async function emergencyAlerts(){
   const tr = (await S.D.tracker()).items; const lim = S.settings.EmergencyLimit; const acc = (await S.D.access()).rows;

@@ -236,8 +236,8 @@ async function loadTrackerRaw() {
 async function loadBalance() { return cached('balance', 300000.0, loadBalanceRaw); }
 async function loadBalanceRaw() {
   const v = await sheetValues(URLS.tracker, BALANCE_SHEET); const h = v[0].map(x => String(x ?? '').trim().toLowerCase()); const last = n => h.lastIndexOf(n);
-  const cA = last('agent'), cAl = last('allowance'), cS = last('start date'), cAs = last('allowance start date'); const out = {};
-  v.slice(1).forEach(r => { if (r[cA]) { const s = parseDateCell(r[cS]), as = parseDateCell(r[cAs]); out[norm(r[cA])] = { allowance: +r[cAl] || 0, start: s ? dkey(s) : null, allowanceStart: as ? dkey(as) : null }; } });
+  const cA = last('agent'), cAl = last('allowance'), cS = last('start date'), cAs = last('allowance start date'), cRem = last('remaining allowance'); const out = {};
+  v.slice(1).forEach(r => { if (r[cA]) { const s = parseDateCell(r[cS]), as = parseDateCell(r[cAs]); out[norm(r[cA])] = { allowance: +r[cAl] || 0, start: s ? dkey(s) : null, allowanceStart: as ? dkey(as) : null, remaining: cRem >= 0 && typeof r[cRem] === 'number' && isFinite(r[cRem]) ? r[cRem] : null }; } }); // 'Remaining Allowance' already counts holidays and emergencies; null when the sheet shows an error such as #N/A
   return out;
 }
 async function loadWeeks() { return cached('weeks', 300000.0, loadWeeksRaw); }
@@ -339,8 +339,9 @@ async function doAttendance(u, acc, b) {
 async function ptoLeft(person, reqs, excludeId) {
   const keys = nameKeys(person); const [bal, tr] = await Promise.all([loadBalance(), loadTracker()]); const b = keys.map(k => bal[k]).find(Boolean); if (!b) return null;
   const used = tr.items.filter(x => keys.includes(x.n) && x.approved && (x.type === 'Holiday' || x.type === 'Emergency')).length;
+  const sheetLeft = b.remaining; // the Balance sheet's own remaining (after holidays and emergencies); used when it has a number
   const pending = reqs.filter(r => r.Email === person.Email && r.ID !== excludeId && /^Pending/.test(r.Status) && ['Holiday', 'Emergency'].includes(r['Leave Type'])).reduce((a, r) => a + r.dateList.length, 0);
-  return { allowance: b.allowance, used, pending, left: b.allowance - used - pending };
+  return { allowance: b.allowance, used, pending, left: (sheetLeft != null ? sheetLeft : b.allowance - used) - pending };
 }
 const plural = (n, w) => { n = +(+n).toFixed(1); return `${n} ${w}${n === 1 ? '' : 's'}`; };
 /* ---- holiday capacity: the most people from one group who may be off on the same day ---- */
@@ -394,7 +395,7 @@ async function setTrackerStatus(r, status, tr) {
   const hits = tr.rows.filter(x => norm(x[nc]) === norm(r.Name) && !String(x[sc] ?? '').trim() && (() => { const d = parseDateCell(x[vc]); return d && r.dateList.includes(dkey(d)); })());
   if (!hits.length) throw new Error(`No blank tracker row found for ${r.Name} on ${r.dateList.join(', ')}. Check the tracker.`);
   for (const x of hits) await setTableCell(URLS.tracker, TRACKER_TABLE, x._i, H, sc, status);
-  forget('tracker');
+  forget('tracker'); forget('balance');
 }
 async function writeTracker(t, r, acc) {
   if (isTestMode(await loadSettings())) { await updateReq(t, r, { 'Written To Tracker': 'Test' }); return; } // test mode: the Leaves Tracker is left alone
