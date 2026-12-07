@@ -1478,6 +1478,7 @@ export default async function handler(req, res) {
       case 'swapmate': out = await doSwapMate(u, b); break;
       case 'swapcancel': out = await doSwapCancel(u, acc, b); break;
       case 'rotadiag': out = await doRotaDiag(u, acc, b); break;
+      case 'balpeek': { if (!u.admin) deny('Admins only.'); const v = await sheetValues(URLS.tracker, BALANCE_SHEET); out = { headers: v[0], sample: v.slice(1, 6) }; break; }
       case 'migrateleaves': out = await doMigrateLeaves(u, acc, b); break;
       case 'aux': out = await doAux(u, acc, b); break;
       case 'auxdelete': out = await doAuxDelete(u, acc, b); break;
