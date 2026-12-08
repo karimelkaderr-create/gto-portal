@@ -973,19 +973,19 @@ const S = { tab:'home', me:null, D:null, settings:null, demoAs:'dm1@gto.demo', c
 let tickTimer = null, statusTimer = null;
 
 /* One-time pop-up for everyone: the portal is live, and tomorrow (2 Dec) people use the portal AND the attendance form. Shows until the end of 2 Dec (Cairo time). */
-const LIVE_NOTICE={ id:'live-2026-12-01', until:'2026-12-02T22:00:00Z' };
+const LIVE_NOTICE={ id:'balance-by-year-2026-12', until:'2027-01-31T22:00:00Z' };
 function showLiveNotice(){
   try{
     if (Date.now() > new Date(LIVE_NOTICE.until).getTime()) return;
     const key='gto-notice-'+LIVE_NOTICE.id+'-'+S.me.email; let seen=false; try{ seen=!!localStorage.getItem(key); }catch(e){}
     if (seen || document.querySelector('.modal')) return;
-    modal(`<div style="text-align:center"><div style="width:64px;height:64px;margin:0 auto 12px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(135deg,#F3D98B,#C79A3B);color:#241A05"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.5" cy="14.5" r="5.5"/><path d="M13.5 12.5H21l-1.5 3.5h-4"/><path d="M8.5 11v3.5l2.2 1.6"/><path d="M15 6.5l1.2-2M18 8l2-1.3M12.5 5l.3-2.3"/></svg></div>
-      <h2 style="margin:0 0 6px">The GTO portal is now live</h2>
-      <p class="muted" style="margin:0 0 14px">Please read this before you carry on.</p></div>
-      <div class="alert" style="margin:0 0 12px"><b>Tomorrow, Wednesday 2 December, please do both:</b>
-        <ol style="margin:8px 0 0;padding-left:20px;line-height:1.6"><li>Log in to the portal and use it for your attendance as normal (clock in, breaks, clock out).</li><li>Also submit the attendance form, as you do today.</li></ol></div>
-      <p class="muted" style="margin:0 0 6px;font-size:13.5px">We are running both side by side for this one day, for testing, to make sure the portal is 100% accurate. After that we will stop using the form.</p>
-      <p class="muted" style="margin:0 0 14px;font-size:13.5px">If something looks wrong, ask your Duty Manager. For system bugs, message Karim Abdelkader directly.</p>
+    const LY=leaveYear();
+    modal(`<div style="text-align:center"><div style="width:64px;height:64px;margin:0 auto 12px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(135deg,#F3D98B,#C79A3B);color:#241A05"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg></div>
+      <h2 style="margin:0 0 6px">Leave balances by year</h2>
+      <p class="muted" style="margin:0 0 14px">Please read this before you request leave.</p></div>
+      <p style="margin:0 0 10px;font-size:14px">From now, every leave request is deducted from the balance of the <b>year its dates fall in</b>:</p>
+      <div style="display:flex;gap:10px;margin:0 0 12px;flex-wrap:wrap"><div class="alert" style="flex:1;min-width:200px;margin:0"><b>${LY} dates</b><br>Deducted from your ${LY} balance, the one you see on the Leaves page today.</div><div class="alert" style="flex:1;min-width:200px;margin:0"><b>${LY+1} dates</b><br>Deducted from your ${LY+1} balance. ${LY+1} requests will open soon, once the balances are updated for the new year.</div></div>
+      <p class="muted" style="margin:0 0 14px;font-size:13.5px">If your balance is zero you can't submit a request, and nobody can submit one on your behalf. A request that mixes both years shows how many days come from each.</p>
       <div class="row"><span class="spacer"></span><button class="btn primary" id="liveok">Got it</button></div>`);
     const done=()=>{ try{ localStorage.setItem(key,'1'); }catch(e){} closeModal(); };
     const b=document.getElementById('liveok'); if (b) b.onclick=done;
@@ -1032,6 +1032,8 @@ const ICON = {
 };
 const PAGES = { kb:['Updates','Team updates, promotions and products — with GTO Assist to answer your questions.'], quality:['Quality','Chat evaluations and disputes.'], home:['Home',''], att:['Log in','Clock in, take your break and clock out.'], credits:['Client credits','Look up a client to see their credits, notice period and balance.'],appr:['Approvals','Leave and swap requests waiting for your decision.'],act:['Agent activity','Day-by-day activity, live status, shift-start attendance check and hours reports.'], leave:['Leaves','Your balance, leave requests and who is off.'], sched:['Schedule','Shifts from the current rota.'], notes:['Scheduling Updates','Leave and swap changes approved for the schedule.'], admin:['Access list','Who can use the portal and what they can do.'] };
 const creditsMode = () => { const v=String((S.settings||{}).ClientCredits??'Everyone').trim().toLowerCase(); return /^(off|no|0|disabled)/.test(v)?'Off':/lead/.test(v)?'Leads':'Everyone'; };
+const leaveYear = () => +((S.settings||{}).LeaveYear) || new Date().getFullYear();
+const nextYearOpen = () => /^(open|yes|on|true|1)$/i.test(String((S.settings||{}).Requests2027??'').trim());
 const testMode = () => /^(on|yes|true|1)$/i.test(String((S.settings||{}).TestMode??'').trim());
 const creditsOn = u => { const m=creditsMode(); return m==='Everyone' || (m==='Leads' && ['Team Leader','Duty Manager','General Manager','HR'].includes(u.role)); };
 const canNotes = u => yes((u.row||{})['Leave & swap notifications']);
@@ -1480,7 +1482,7 @@ async function leaveStats(person){
   const ptoPending = reqs.filter(r=>['Holiday','Emergency'].includes(r['Leave Type'])).reduce((a,r)=>a+r.dateList.length,0);
   const b = keys.map(k=>bal[k]).find(Boolean); const allowance = b ? b.allowance : null;
   const sheetRem = b && typeof b.remaining==='number' ? b.remaining : null; // Balance sheet 'Remaining Allowance' (already includes emergencies)
-  return { mine, consumed, emerg, pendingDays, ptoPending, allowance, remaining: sheetRem!=null ? sheetRem : (allowance==null?null:allowance-consumed), b };
+  return { mine, consumed, emerg, pendingDays, ptoPending, allowance, remaining: sheetRem!=null ? sheetRem : (allowance==null?null:allowance-consumed), remNext: b && typeof b.rem2027==='number' ? b.rem2027 : null, b };
 }
 async function emergencyAlerts(){
   const tr = (await S.D.tracker()).items; const lim = S.settings.EmergencyLimit; const acc = (await S.D.access()).rows;
@@ -1566,6 +1568,7 @@ async function reqForm(){
     <div class="row"><div style="flex:1"><label class="f">From</label><input type="date" id="rfrom" class="i"></div><div style="flex:1"><label class="f">To</label><input type="date" id="rto" class="i"></div></div>
     <div id="rdates" class="datechips" style="margin-top:8px"></div>
     <label class="f">Reason / comment</label><textarea id="rreason" class="i" rows="2"></textarea>
+    <div class="alert info" style="margin-top:10px">Days are deducted from the balance of the year they fall in. ${leaveYear()+1} requests${nextYearOpen()?' are open.':' will open soon, once the balances are updated.'} If the balance is zero a request can't be submitted, by you or on your behalf.</div>
     <div id="rwarn" style="margin-top:10px"></div>
     <button class="btn primary big" id="rsend" style="margin-top:8px;width:100%">Send request</button>`;
   const today = dkey(new Date()); $('#rfrom').value=today; $('#rto').value=today;
@@ -1584,9 +1587,23 @@ async function reqForm(){
     const sel=[...document.querySelectorAll('#rdates input:checked')].map(i=>i.value);
     const type=$('#rtype').value; const st=await leaveStats(target); const lim=S.settings.EmergencyLimit; const msgs=[];
     if (type==='Emergency' && st.emerg+sel.length>lim) msgs.push(['bad',`This takes ${esc(target['Full Name'])} to ${st.emerg+sel.length} emergency days (limit ${lim}). It will be flagged to managers.`]);
-    const ptoLeft = st.remaining==null ? null : st.remaining - st.ptoPending; const over = type==='Holiday' && ptoLeft!=null && sel.length > ptoLeft;
-    if (over) msgs.push(['bad',`Not enough PTO balance: ${esc(target['Full Name'])} has <b>${Math.max(0,+ptoLeft.toFixed(1))}</b> ${ptoLeft===1?'day':'days'} left${st.ptoPending?` (${st.ptoPending} already waiting for approval)`:''}, and this request is for <b>${sel.length}</b>. Pick fewer days.`]);
-    else if (type==='Holiday' && ptoLeft!=null) msgs.push(['info',`PTO balance: ${+ptoLeft.toFixed(1)} ${ptoLeft===1?'day':'days'} left${st.ptoPending?` after pending requests`:''}. This request uses ${sel.length}.`]);
+    const nm=esc(target['Full Name']); let over=false; const LY=leaveYear();
+    if (['Holiday','Emergency'].includes(type) && sel.length){
+      const cur=sel.filter(d=>+d.slice(0,4)<=LY).length, nxt=sel.filter(d=>+d.slice(0,4)===LY+1).length, far=sel.filter(d=>+d.slice(0,4)>LY+1).length;
+      const pendNext = (await S.D.requests()).rows.filter(r=>r.Email===target.Email && /^Pending/.test(r.Status) && ['Holiday','Emergency'].includes(r['Leave Type'])).reduce((a,r)=>a+r.dateList.filter(d=>+d.slice(0,4)>LY).length,0);
+      const ptoLeft = st.remaining==null ? null : st.remaining - (st.ptoPending - pendNext);
+      if (far){ over=true; msgs.push(['bad',`Requests for ${LY+2} and later are not open yet.`]); }
+      if (nxt){
+        if (!nextYearOpen()){ over=true; msgs.push(['bad',`${LY+1} requests are not open yet. They will open soon, once the ${LY+1} balances are updated.`]); }
+        else if (st.remNext==null){ over=true; msgs.push(['bad',`${nm}'s ${LY+1} balance is not updated yet, so a ${LY+1} request can't be sent.`]); }
+        else { const l=st.remNext-pendNext; if (l<=0){ over=true; msgs.push(['bad',`${nm} has no ${LY+1} PTO balance left, so a request can't be submitted.`]); } else if (nxt>l){ over=true; msgs.push(['bad',`Not enough ${LY+1} PTO balance: <b>${+l.toFixed(1)}</b> left, and ${nxt} of these days fall in ${LY+1}.`]); } else msgs.push(['info',`${nxt} ${nxt===1?'day':'days'} will be deducted from the <b>${LY+1}</b> balance (${+l.toFixed(1)} left).`]); }
+      }
+      if (cur && ptoLeft!=null){
+        if (ptoLeft<=0){ over=true; msgs.push(['bad',`${nm} has no PTO balance left for ${LY}, so a request can't be submitted. Nobody can submit one on their behalf either.`]); }
+        else if (cur>ptoLeft){ over=true; msgs.push(['bad',`Not enough ${LY} PTO balance: <b>${Math.max(0,+ptoLeft.toFixed(1))}</b> ${ptoLeft===1?'day':'days'} left${st.ptoPending-pendNext?` (${st.ptoPending-pendNext} already waiting for approval)`:''}, and ${cur} of these days fall in ${LY}. Pick fewer days.`]); }
+        else msgs.push(['info',`${cur} ${cur===1?'day':'days'} will be deducted from the <b>${LY}</b> balance (${+ptoLeft.toFixed(1)} left).`]);
+      }
+    }
     const chk = S._capSeq = (S._capSeq||0)+1; let cap=null;
     if (S.D.capCheck && ['Holiday','UPL'].includes(type) && sel.length){ try { cap = await S.D.capCheck({ email:target.Email, type, dates:sel }); } catch(e){} }
     if (chk!==S._capSeq) return; S._cap = cap;
@@ -2590,6 +2607,7 @@ async function viewAdmin(){
   const tm=testMode();
   v.innerHTML = `<div class="card sec" style="margin-top:0"><h2>Portal controls</h2>
     <div class="row" style="gap:14px;align-items:center;margin:8px 0"><div style="flex:1;min-width:220px"><b>Client credits</b><div class="muted" style="font-size:13px">Who can open the Client credits tab. Changes reach people within about a minute.</div></div><select id="ctl-cr" class="i" style="width:auto"><option value="Everyone">On for everyone</option><option value="Leads">Leads and above only</option><option value="Off">Off for everyone</option></select></div>
+    <div class="row" style="gap:14px;align-items:center;margin:14px 0 0;padding-top:14px;border-top:1px solid var(--line,#2a2e36)"><div style="flex:1;min-width:220px"><b>Next year's leave requests</b><div class="muted" style="font-size:13px">Closed until the next year's balances are in the Balance sheet ("2027 Allowance" and "2027 Remaining" columns). Open lets people request days in that year, deducted from that year's balance.</div></div><select id="ctl-ny" class="i" style="width:auto"><option value="Closed">Closed</option><option value="Open">Open</option></select><button class="btn sm" id="ctl-nyclose" title="Reject pending requests that include next-year days while it is closed">Send back pending next-year requests</button></div>
     <div class="row" style="gap:14px;align-items:center;margin:14px 0 0;padding-top:14px;border-top:1px solid var(--line,#2a2e36)"><div style="flex:1;min-width:220px"><b>Testing phase</b> ${tm?'<span class="chip warn">Test mode is ON</span>':'<span class="chip ok">Live</span>'}<div class="muted" style="font-size:13px">${tm?'Nothing is written to the Leaves Tracker or the rota. Going live clears every leave request, swap, attendance record, dispute, update, assistant question and client lookup created since test mode started, so the portal matches your sheets again.':'Turn on test mode while the team tries the portal. Approved leave is not written to the Leaves Tracker, and the test data can be cleared in one go.'}</div></div>${tm?'<button class="btn primary" id="ctl-live">Go live (reset)</button>':'<button class="btn" id="ctl-test">Start test mode</button>'}</div>${viewAsRow(t)}</div>
     <div class="card sec" id="syncbox"><h2>Backup sync</h2><p class="muted" style="margin:0">Checking…</p></div>
     <div class="card"><div class="row"><h2 style="margin:0">People</h2><span class="spacer"></span><input id="adq" class="i" style="width:220px" placeholder="Search"><select id="adr" class="i" style="width:auto"><option value="">All roles</option><option value="none">No role yet</option>${ROLES.map(r=>`<option>${r}</option>`).join('')}</select><button class="btn primary" id="adnew">Add person</button></div>
@@ -2607,6 +2625,9 @@ async function viewAdmin(){
   $('#viewas').onchange=e=>{ if (e.target.value) setViewAs(e.target.value); };
   const cr=$('#ctl-cr'); cr.value=creditsMode();
   cr.onchange=async()=>{ try{ await S.D.call('POST','setting',{key:'ClientCredits',value:cr.value}); S.settings.ClientCredits=cr.value; toast('Client credits updated'); }catch(e){ alertBox(e); cr.value=creditsMode(); } };
+  const ny=$('#ctl-ny'); ny.value=nextYearOpen()?'Open':'Closed';
+  ny.onchange=async()=>{ try{ await S.D.call('POST','setting',{key:'Requests2027',value:ny.value}); S.settings.Requests2027=ny.value; toast((leaveYear()+1)+' requests '+ny.value.toLowerCase()); }catch(e){ alertBox(e); ny.value=nextYearOpen()?'Open':'Closed'; } };
+  $('#ctl-nyclose').onclick=async()=>{ try{ const d=await S.D.call('POST','closenext',{dry:true}); if (!d.count) return toast('No pending next-year requests'); if (!confirm(d.count+' pending request(s) include '+(leaveYear()+1)+' days. Reject them with the note "'+(leaveYear()+1)+' requests aren\'t open yet. Please resubmit once they open."?\n\n'+d.items.join('\n'))) return; const r=await S.D.call('POST','closenext',{dry:false}); toast(r.count+' request(s) sent back'); }catch(e){ alertBox(e); } };
   const ts=$('#ctl-test'); if (ts) ts.onclick=async()=>{ if (!confirm('Start test mode?\n\nLeave approvals will not be written to the Leaves Tracker, and a banner shows on every page. Everything created while testing can be cleared when you go live.')) return; try{ await S.D.call('POST','setting',{key:'TestMode',value:'On'}); S.settings.TestMode='On'; toast('Test mode is on'); render(); }catch(e){ alertBox(e); } };
   const gl=$('#ctl-live'); if (gl) gl.onclick=async()=>{ try{
     gl.disabled=true; const pre=await S.D.call('POST','golive',{dryRun:true});

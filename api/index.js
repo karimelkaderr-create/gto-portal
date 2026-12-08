@@ -236,8 +236,8 @@ async function loadTrackerRaw() {
 async function loadBalance() { return cached('balance', 300000.0, loadBalanceRaw); }
 async function loadBalanceRaw() {
   const v = await sheetValues(URLS.tracker, BALANCE_SHEET); const h = v[0].map(x => String(x ?? '').trim().toLowerCase()); const last = n => h.lastIndexOf(n);
-  const cA = last('agent'), cAl = last('allowance'), cS = last('start date'), cAs = last('allowance start date'), cRem = last('remaining allowance'); const out = {};
-  v.slice(1).forEach(r => { if (r[cA]) { const s = parseDateCell(r[cS]), as = parseDateCell(r[cAs]); out[norm(r[cA])] = { allowance: +r[cAl] || 0, start: s ? dkey(s) : null, allowanceStart: as ? dkey(as) : null, remaining: cRem >= 0 && typeof r[cRem] === 'number' && isFinite(r[cRem]) ? r[cRem] : null }; } }); // 'Remaining Allowance' already counts holidays and emergencies; null when the sheet shows an error such as #N/A
+  const cA = last('agent'), cAl = last('allowance'), cS = last('start date'), cAs = last('allowance start date'), cRem = last('remaining allowance'), cA27 = last('2027 allowance'), cR27 = last('2027 remaining'); const out = {};
+  v.slice(1).forEach(r => { if (r[cA]) { const s = parseDateCell(r[cS]), as = parseDateCell(r[cAs]); out[norm(r[cA])] = { allowance: +r[cAl] || 0, start: s ? dkey(s) : null, allowanceStart: as ? dkey(as) : null, remaining: cRem >= 0 && typeof r[cRem] === 'number' && isFinite(r[cRem]) ? r[cRem] : null, allow2027: cA27 >= 0 && typeof r[cA27] === 'number' && isFinite(r[cA27]) ? r[cA27] : null, rem2027: cR27 >= 0 && typeof r[cR27] === 'number' && isFinite(r[cR27]) ? r[cR27] : null }; } }); // 'Remaining Allowance' already counts holidays and emergencies; null when the sheet shows an error such as #N/A
   return out;
 }
 async function loadWeeks() { return cached('weeks', 300000.0, loadWeeksRaw); }
@@ -337,11 +337,35 @@ async function doAttendance(u, acc, b) {
   return { row };
 }
 async function ptoLeft(person, reqs, excludeId) {
-  const keys = nameKeys(person); const [bal, tr] = await Promise.all([loadBalance(), loadTracker()]); const b = keys.map(k => bal[k]).find(Boolean); if (!b) return null;
+  const keys = nameKeys(person); const [bal, tr, st] = await Promise.all([loadBalance(), loadTracker(), loadSettings()]); const b = keys.map(k => bal[k]).find(Boolean); if (!b) return null;
+  const LY = +st.LeaveYear || new Date().getFullYear();
   const used = tr.items.filter(x => keys.includes(x.n) && x.approved && (x.type === 'Holiday' || x.type === 'Emergency')).length;
   const sheetLeft = b.remaining; // the Balance sheet's own remaining (after holidays and emergencies); used when it has a number
-  const pending = reqs.filter(r => r.Email === person.Email && r.ID !== excludeId && /^Pending/.test(r.Status) && ['Holiday', 'Emergency'].includes(r['Leave Type'])).reduce((a, r) => a + r.dateList.length, 0);
-  return { allowance: b.allowance, used, pending, left: (sheetLeft != null ? sheetLeft : b.allowance - used) - pending };
+  const pend = reqs.filter(r => r.Email === person.Email && r.ID !== excludeId && /^Pending/.test(r.Status) && ['Holiday', 'Emergency'].includes(r['Leave Type']));
+  const pendingNext = pend.reduce((a, r) => a + r.dateList.filter(d => +d.slice(0, 4) > LY).length, 0), pending = pend.reduce((a, r) => a + r.dateList.filter(d => +d.slice(0, 4) <= LY).length, 0);
+  return { allowance: b.allowance, used, pending, pendingNext, left: (sheetLeft != null ? sheetLeft : b.allowance - used) - pending, leftNext: b.rem2027 != null ? b.rem2027 - pendingNext : null };
+}
+// Leave is deducted from the balance of the year its days fall in. Next year's requests stay closed until the Requests2027 setting is Open and the sheet has the new year's balance.
+const openNextYear = st => /^(open|yes|on|true|1)$/i.test(String(st.Requests2027 ?? '').trim());
+async function balanceBlock(person, reqs, dates, type, excludeId) {
+  if (!['Holiday', 'Emergency'].includes(type)) return null;
+  const st = await loadSettings(), LY = +st.LeaveYear || new Date().getFullYear(); const n = person['Full Name'];
+  let cur = 0, next = 0, later = 0; dates.forEach(d => { const y = +d.slice(0, 4); if (y <= LY) cur++; else if (y === LY + 1) next++; else later++; });
+  if (later) return `Requests for ${LY + 2} and later are not open yet.`;
+  const bal = await ptoLeft(person, reqs, excludeId);
+  if (next) {
+    if (!openNextYear(st)) return `${LY + 1} requests are not open yet. They will open soon, once the ${LY + 1} balances are updated.`;
+    if (bal) {
+      if (bal.leftNext == null) return `${n}'s ${LY + 1} balance is not updated yet, so a ${LY + 1} request can't be sent.`;
+      if (bal.leftNext <= 0) return `${n} has no ${LY + 1} PTO balance left, so a request can't be submitted.`;
+      if (next > bal.leftNext) return `Not enough ${LY + 1} PTO balance: ${n} has ${plural(bal.leftNext, 'day')} left for ${LY + 1}${bal.pendingNext ? ` (after ${plural(bal.pendingNext, 'day')} already waiting)` : ''}, and ${plural(next, 'day')} of this request fall in ${LY + 1}.`;
+    }
+  }
+  if (cur && bal) {
+    if (bal.left <= 0) return `${n} has no PTO balance left for ${LY}, so a request can't be submitted.`;
+    if (cur > bal.left) return `Not enough ${LY} PTO balance: ${n} has ${plural(bal.left, 'day')} left for ${LY}${bal.pending ? ` (after ${plural(bal.pending, 'day')} already waiting for approval)` : ''}, and ${plural(cur, 'day')} of this request fall in ${LY}.`;
+  }
+  return null;
 }
 const plural = (n, w) => { n = +(+n).toFixed(1); return `${n} ${w}${n === 1 ? '' : 's'}`; };
 /* ---- holiday capacity: the most people from one group who may be off on the same day ---- */
@@ -369,7 +393,7 @@ async function doRequest(u, acc, b) {
   const dates = [...new Set((b.dates || []).filter(isKey))].sort(); if (!dates.length || dates.length > 62) bad('Pick between 1 and 62 days.');
   const t = await loadRequestsRaw();
   if (t.rows.some(r => r.Email === target && /^Pending|^Approved/.test(r.Status) && r.dateList.some(d => dates.includes(d)))) bad('There is already a request covering one of these days.');
-  if (type === 'Holiday') { const bal = await ptoLeft(person, t.rows); if (bal && dates.length > bal.left) bad(`Not enough PTO balance: ${person['Full Name']} has ${plural(Math.max(0, bal.left), 'day')} left${bal.pending ? ` (after ${plural(bal.pending, 'day')} already waiting for approval)` : ''}, and this request is for ${plural(dates.length, 'day')}.`); }
+  { const blockMsg = await balanceBlock(person, t.rows, dates, type); if (blockMsg) bad(blockMsg); } // zero or too little balance, by year, also when a leader submits for someone
   let exception = false, exNote = '';
   if (['Holiday', 'UPL'].includes(type)) {
     const cap = await capacityFull(person, dates, t.rows);
@@ -418,7 +442,7 @@ async function doDecide(u, acc, b) {
     // older request from a leader / Duty Manager / HR: only the General Manager decides, and that is the final approval
     if (u.role !== 'General Manager') deny('This person reports to the General Manager, so only the General Manager can approve it.');
     if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note }); return { status: 'Rejected' }; }
-    if (r['Leave Type'] === 'Holiday') { const p = acc.rows.find(x => x.Email === r.Email); const bal = p && await ptoLeft(p, t.rows, r.ID); if (bal && r.dateList.length > bal.left) bad(`Can't approve: ${r.Name} only has ${plural(Math.max(0, bal.left), 'PTO day')} left. Reject it so they can request fewer days.`); }
+    if (['Holiday', 'Emergency'].includes(r['Leave Type'])) { const p = acc.rows.find(x => x.Email === r.Email); const m = p && await balanceBlock(p, t.rows, r.dateList, r['Leave Type'], r.ID); if (m) bad(`Can't approve: ${m} Reject it so they can request again.`); }
     await updateReq(t, r, { Status: 'Approved', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note });
     try { await writeTracker(t, r, acc); } catch (e) { throw new HttpError(502, 'Approved, but writing to the Leaves Tracker failed: ' + e.message + '. Use "Retry tracker write".'); }
     return { status: 'Approved' };
@@ -427,7 +451,7 @@ async function doDecide(u, acc, b) {
     const mgr = (acc.rows.find(x => x.Email === r.Email) || {})['Manager Email'];
     if (r['Submitted By'] === u.email) deny("You raised this request, so another manager has to approve it.");
     if (!(u.role === 'Duty Manager' || (u.role === 'Team Leader' && mgr === u.email))) deny('Only the team leader or a Duty Manager can approve this step.');
-    if (ok && r['Leave Type'] === 'Holiday') { const p = acc.rows.find(x => x.Email === r.Email); const bal = p && await ptoLeft(p, t.rows, r.ID); if (bal && r.dateList.length > bal.left) bad(`Can't approve: ${r.Name} only has ${plural(Math.max(0, bal.left), 'PTO day')} left. Reject it so they can request fewer days.`); }
+    if (['Holiday', 'Emergency'].includes(r['Leave Type'])) { const p = acc.rows.find(x => x.Email === r.Email); const m = p && await balanceBlock(p, t.rows, r.dateList, r['Leave Type'], r.ID); if (m) bad(`Can't approve: ${m} Reject it so they can request again.`); }
     if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 1 By': u.email, 'Stage 1 At': now, 'Stage 1 Note': note }); return { status: 'Rejected' }; }
     const isGM = (acc.rows.find(x => x.Email === r.Email) || {})['Portal Role'] === 'General Manager';
     await updateReq(t, r, { Status: isGM ? 'Approved' : 'Pending GM', 'Stage 1 By': u.email, 'Stage 1 At': now, 'Stage 1 Note': note });
@@ -436,7 +460,7 @@ async function doDecide(u, acc, b) {
   }
   if (r.Status === 'Pending GM') {
     if (u.role !== 'General Manager') deny('Only the General Manager can give final approval.');
-    if (ok && r['Leave Type'] === 'Holiday') { const p = acc.rows.find(x => x.Email === r.Email); const bal = p && await ptoLeft(p, t.rows, r.ID); if (bal && r.dateList.length > bal.left) bad(`Can't approve: ${r.Name} only has ${plural(Math.max(0, bal.left), 'PTO day')} left. Reject it so they can request fewer days.`); }
+    if (['Holiday', 'Emergency'].includes(r['Leave Type'])) { const p = acc.rows.find(x => x.Email === r.Email); const m = p && await balanceBlock(p, t.rows, r.dateList, r['Leave Type'], r.ID); if (m) bad(`Can't approve: ${m} Reject it so they can request again.`); }
     if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note }); if (r['Tracker Rows'] && !isTestMode(await loadSettings())) { try { await setTrackerStatus(r, 'Rejected'); } catch (e) { console.error('tracker reject', e.message); } } return { status: 'Rejected' }; }
     await updateReq(t, r, { Status: 'Approved', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note });
     try { await writeTracker(t, r, acc); } catch (e) { throw new HttpError(502, 'Approved, but writing to the Leaves Tracker failed: ' + e.message + '. Use "Retry tracker write".'); }
@@ -591,6 +615,21 @@ async function doUndoLeave(u, acc, b) {
   await updateReq(t, r, { Status: stage1Done ? 'Pending GM' : 'Pending Manager', 'Stage 2 By': '', 'Stage 2 At': '', 'Stage 2 Note': `Sent back for review by ${u.name || u.email} (was ${was})${reason ? ': ' + reason : ''}`, 'Written To Tracker': '', ...(rows ? { 'Tracker Rows': 'Yes' } : {}) });
   await syncLog('request', r.ID, `Sent back: ${r.Name}, ${r['Leave Type']}`, 'Ok', `Was ${was}`, u.email);
   return { ok: true, status: stage1Done ? 'Pending GM' : 'Pending Manager' };
+}
+async function doCloseNext(u, acc, b) { // admin: send back pending requests that include next year's days while next year is closed
+  if (!u.admin) deny('Admins only.');
+  const st = await loadSettings(), LY = +st.LeaveYear || new Date().getFullYear(); if (openNextYear(st)) bad(`${LY + 1} is open, so nothing needs closing.`);
+  const t = await loadRequestsRaw(); const hit = t.rows.filter(r => /^Pending/.test(r.Status) && ['Holiday', 'Emergency'].includes(r['Leave Type']) && r.dateList.some(d => +d.slice(0, 4) > LY));
+  if (b.dry !== false) return { dry: true, count: hit.length, items: hit.map(r => `${r.Name} | ${r['Leave Type']} | ${r.Status} | ${r.dateList.join(',')}`) };
+  const note = `${LY + 1} requests aren't open yet. Please resubmit once they open.`, now = new Date().toISOString(); let done = 0;
+  for (const r of hit) {
+    const was = r.Status; const patch = was === 'Pending Manager' ? { Status: 'Rejected', 'Stage 1 By': u.email, 'Stage 1 At': now, 'Stage 1 Note': note } : { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note };
+    await updateReq(t, r, patch);
+    if (r['Tracker Rows'] && !isTestMode(st)) { try { await setTrackerStatus(r, 'Rejected'); } catch (e) { /* tracker rows already changed by hand */ } }
+    done++;
+  }
+  await syncLog('request', 'close-next', `${LY + 1} not open: ${done} pending requests sent back`, 'Ok', '', u.email);
+  return { ok: true, count: done };
 }
 async function doSwapMate(u, b) {
   const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.');
@@ -1429,6 +1468,7 @@ async function putSetting(key, value) {
 async function doSetting(u, b) {
   if (!u.admin) deny();
   if (b.key === 'ClientCredits') { if (!['Off', 'Leads', 'Everyone'].includes(b.value)) bad('Choose Off, Leads or Everyone.'); await putSetting('ClientCredits', b.value); }
+  else if (b.key === 'Requests2027') { if (!['Open', 'Closed'].includes(b.value)) bad('Choose Open or Closed.'); await putSetting('Requests2027', b.value); }
   else if (b.key === 'TestMode') { if (b.value !== 'On') bad('Test mode is turned off with "Go live".'); await putSetting('TestStartedAt', new Date().toISOString()); await putSetting('TestMode', 'On'); }
   else bad('Unknown setting.');
   return { ok: true, settings: await loadSettings() };
@@ -1501,6 +1541,7 @@ export default async function handler(req, res) {
       case 'swapmate': out = await doSwapMate(u, b); break;
       case 'swapcancel': out = await doSwapCancel(u, acc, b); break;
       case 'undoleave': out = await doUndoLeave(u, acc, b); break;
+      case 'closenext': out = await doCloseNext(u, acc, b); break;
       case 'rotadiag': out = await doRotaDiag(u, acc, b); break;
       case 'balpeek': { if (!u.admin) deny('Admins only.'); const v = await sheetValues(URLS.tracker, BALANCE_SHEET); out = { headers: v[0], sample: v.slice(1, 6) }; break; }
       case 'migrateleaves': out = await doMigrateLeaves(u, acc, b); break;
@@ -1535,7 +1576,7 @@ export default async function handler(req, res) {
       case 'golive': out = await doGoLive(u, b); break;
       default: throw new HttpError(404, 'Unknown request.');
     }
-    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], undoleave: ['req', 'tracker'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
+    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], undoleave: ['req', 'tracker'], closenext: ['req', 'tracker'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(out);
   } catch (e) {
