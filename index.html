@@ -1544,7 +1544,7 @@ async function viewLeave(){
     </div>
     <div class="card sec"><div class="row"><h2 style="margin:0">Who's off each day</h2><span class="spacer"></span><button class="btn sm" id="cprev">‹</button><b id="cmon"></b><button class="btn sm" id="cnext">›</button></div>
       <p class="muted" style="margin:6px 0 12px">${isMgr(u)?'Approved + pending leave per day, split by role. Click a day for names.':'How many people in your role ('+esc(u.row['Tracker Role']||'')+') are already off each day.'}</p><div id="cal"></div></div>
-    ${isMgr(u)?`<div class="card sec"><div class="row"><h2 style="margin:0">Portal requests</h2><span class="spacer"></span><input id="lhq" class="i" style="width:220px" placeholder="Search person"></div><div id="lh" style="margin-top:10px"></div></div>`:''}
+    ${isMgr(u)?`<div class="card sec"><div class="row"><h2 style="margin:0">Portal requests</h2><span class="spacer"></span><select id="lhrange" class="i" style="width:150px" title="Time range (submitted date)"><option value="all">All time</option><option value="today">Today</option><option value="week">This week</option><option value="month">This month</option><option value="30">Last 30 days</option><option value="custom">Custom range…</option></select><span id="lhcustom" style="display:none;gap:6px"><input type="date" id="lhfrom" class="i" style="width:140px"><input type="date" id="lhto" class="i" style="width:140px"></span><select id="lhrole" class="i" style="width:150px" title="Role"><option value="">All roles</option><option>Agent</option><option>Team Leader</option><option>Duty Manager</option><option>General Manager</option><option>HR</option></select><input id="lhq" class="i" style="width:220px" placeholder="Search person"></div><div id="lhcount" class="muted" style="font-size:12.5px;margin-top:8px"></div><div id="lh" style="margin-top:6px"></div></div>`:''}
     <div class="card sec"><h2>My leave days</h2>${st.mine.length?`<div>${st.mine.filter(x=>x.date).sort((a,b)=>a.date<b.date?1:-1).map(x=>`<span class="chip ${x.approved?(x.type==='Emergency'?'warn':'ok'):x.pending?'info':''}">${fmtDate(x.date)} · ${esc(x.type)}${x.approved?'':' · '+esc(x.status||'pending')}</span>`).join('')}</div>`:'<p class="muted" style="margin:0">No leave recorded in the tracker yet.</p>'}</div>`;
   await reqForm(); paintMyReqs(myReqs); await paintCal();
   if (isMgr(u)) paintHistory();
@@ -1706,9 +1706,20 @@ async function paintHistory(){
   const reqs=(await S.D.requests()).rows.slice().reverse(); const acc=(await S.D.access()).rows; const nm=e=>(acc.find(r=>r.Email===e)||{})['Full Name']||e;
   let list = reqs; if (S.me.role==='Team Leader') { const mine=new Set(acc.filter(r=>r['Manager Email']===S.me.email).map(r=>r.Email)); list = list.filter(r=>mine.has(r.Email)||r['Submitted By']===S.me.email); }
   const q=norm(($('#lhq')||{}).value||''); if (q) list=list.filter(r=>norm(r.Name).includes(q));
+  const total=list.length;
+  const role=($('#lhrole')||{}).value||''; if (role){ const roleOf=new Map(acc.map(r=>[r.Email,String(r['Portal Role']||'').trim()])); list=list.filter(r=>roleOf.get(r.Email)===role); }
+  const rg=($('#lhrange')||{}).value||'all'; if (rg!=='all'){
+    const t0=new Date(); t0.setHours(0,0,0,0); let from=null, to=null;
+    if (rg==='today') from=t0; else if (rg==='week'){ from=new Date(t0); from.setDate(from.getDate()-((from.getDay()+6)%7)); } else if (rg==='month') from=new Date(t0.getFullYear(),t0.getMonth(),1); else if (rg==='30'){ from=new Date(t0); from.setDate(from.getDate()-29); }
+    else { const f=$('#lhfrom').value, t=$('#lhto').value; if (f) from=new Date(f+'T00:00:00'); if (t){ to=new Date(t+'T23:59:59'); } }
+    list=list.filter(r=>{ const d=r['Submitted At']?parseTs(r['Submitted At']):null; if (!d||isNaN(d)) return false; return (!from||d>=from)&&(!to||d<=to); });
+  }
+  const cEl=$('#lhcount'); if (cEl) cEl.textContent = (q||role||rg!=='all') ? `Showing ${list.length} of ${total}` : '';
   const canRetry = ['Duty Manager','General Manager'].includes(S.me.role);
   $('#lh').innerHTML = list.length?`<div class="tablewrap" style="max-height:420px"><table><tr><th>Submitted</th><th>Person</th><th>Type</th><th>Dates</th><th>Status</th><th>Manager</th><th>GM</th><th>Tracker</th></tr>${list.map(r=>`<tr><td>${fmtDate(parseTs(r['Submitted At']))}${isPulled(r)?'<div><span class="chip warn" style="margin:3px 0 0">Today auto pulling</span></div>':''}</td><td>${esc(r.Name)}</td><td>${esc(r['Leave Type'])}</td><td>${r.dateList.map(d=>`<span class="chip">${fmtDate(d)}</span>`).join('')}</td><td>${statusChip(r.Status)}</td><td class="muted">${esc(nm(r['Stage 1 By']))}</td><td class="muted">${esc(nm(r['Stage 2 By']))}</td><td>${r.Status==='Approved'?(r['Written To Tracker']==='Yes'?'<span class="chip ok">Written</span>':canRetry?`<button class="btn sm" data-retry="${r.ID}">Retry tracker write</button>`:'<span class="chip warn">Not yet</span>'):''}</td></tr>`).join('')}</table></div>`:'<p class="muted">No portal requests yet.</p>';
   $('#lhq').oninput=()=>{ clearTimeout(window._h); window._h=setTimeout(paintHistory,250); };
+  $('#lhrole').onchange=paintHistory; $('#lhfrom').onchange=paintHistory; $('#lhto').onchange=paintHistory;
+  $('#lhrange').onchange=()=>{ $('#lhcustom').style.display=$('#lhrange').value==='custom'?'inline-flex':'none'; paintHistory(); };
   document.querySelectorAll('[data-retry]').forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ await writeToTracker(b.dataset.retry); toast('Written to tracker'); }catch(e){ alertBox(e); } paintHistory(); });
 }
 
