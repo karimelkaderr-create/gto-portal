@@ -2243,11 +2243,17 @@ function wireSwapCancel(after){
   });
 }
 async function viewNotes(){
-  const v=$('#view'); v.innerHTML='<div class="muted">Loading…</div>';
-  const rows=((await S.D.notices(true)).rows||[]); const seen=noteSeen(); const nNew=rows.filter(n=>!seen.has(n.id)).length;
-  v.innerHTML=`<div class="row" style="margin-bottom:12px"><span class="muted">${nNew?`${nNew} new`:'You are all caught up'}</span><span class="spacer"></span>${nNew?'<button class="btn sm" id="nmark">Mark all as read</button>':''}</div>
-    ${rows.length?rows.map(n=>noteCard(n,!seen.has(n.id))).join(''):'<div class="card sec muted">Nothing approved yet. Approved leave and swaps will appear here.</div>'}`;
-  const b=$('#nmark'); if (b) b.onclick=()=>{ noteMarkAll(rows.map(n=>n.id)); render(); };
+  const v=$('#view'); v.innerHTML='<div class="muted">Loading…</div>'; S.nt = S.nt || { sub:'leave' };
+  const all=((await S.D.notices(true)).rows||[]); const seen=noteSeen();
+  const isLeave=n=>n.kind==='Leave'; const sets={ leave:all.filter(isLeave), swaps:all.filter(n=>!isLeave(n)) };
+  const cnt=k=>sets[k].filter(n=>!seen.has(n.id)).length;
+  const rows=sets[S.nt.sub]; const nNew=cnt(S.nt.sub);
+  const subs=[['leave','Leave updates'],['swaps','Swap updates']];
+  v.innerHTML=`<div class="kb-row" role="tablist" aria-label="Scheduling Updates" style="margin:0 0 14px">${subs.map(([k,l])=>`<button class="pill ${S.nt.sub===k?'on':''}" data-nsub="${k}" role="tab" aria-selected="${S.nt.sub===k}">${l}${cnt(k)?` <span class="badge" style="position:static;margin-left:2px">${cnt(k)}</span>`:''}</button>`).join('')}</div>
+    <div class="row" style="margin-bottom:12px"><span class="muted">${nNew?`${nNew} new`:'You are all caught up'}</span><span class="spacer"></span>${nNew?'<button class="btn sm" id="nmark">Mark all as read</button>':''}</div>
+    ${rows.length?rows.map(n=>noteCard(n,!seen.has(n.id))).join(''):`<div class="card sec muted">${S.nt.sub==='leave'?'No leave decisions yet.':'No swap decisions yet.'}</div>`}`;
+  document.querySelectorAll('[data-nsub]').forEach(b=>b.onclick=()=>{ S.nt.sub=b.dataset.nsub; viewNotes(); });
+  const bm=$('#nmark'); if (bm) bm.onclick=()=>{ noteMarkAll(rows.map(n=>n.id)); render(); };
   wireSwapCancel(()=>viewNotes()); wireUndoLeave(()=>viewNotes());
 }
 async function homeNotesCard(){
