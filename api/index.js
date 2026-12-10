@@ -1594,6 +1594,13 @@ export default async function handler(req, res) {
       case 'closenext': out = await doCloseNext(u, acc, b); break;
       case 'rotadiag': out = await doRotaDiag(u, acc, b); break;
       case 'syncaudit': out = await doSyncAudit(u, acc, b); break;
+      case 'qfile': { // admin: add or update one month in Quality Files
+        if (!u.admin) deny('Admins only.'); const month = String(b.month || '').trim(), link = String(b.link || '').trim().split('?')[0];
+        if (!month || !/^https:\/\//.test(link)) bad('Give a month and an https link.');
+        await qualityFiles(); const t = await table(URLS.portal, 'tblQualityFiles'); const row = t.rows.find(r => String(r.Month).trim().toLowerCase() === month.toLowerCase() || String(r['File Link']).split('?')[0] === link);
+        const vals = t.headers.map(h => h === 'Month' ? month : h === 'File Link' ? link : (row ? row[h] ?? '' : ''));
+        if (row) await setRow(URLS.portal, 'tblQualityFiles', row._i, vals); else await addRow(URLS.portal, 'tblQualityFiles', vals);
+        qCache = null; out = { ok: true, files: await qualityFiles() }; break; }
       case 'markrota': out = await doMarkRota(u, b); break;
       case 'balpeek': { if (!u.admin) deny('Admins only.'); const v = await sheetValues(URLS.tracker, BALANCE_SHEET); out = { headers: v[0], sample: v.slice(1, 6) }; break; }
       case 'migrateleaves': out = await doMigrateLeaves(u, acc, b); break;
