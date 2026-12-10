@@ -421,18 +421,30 @@ async function setTrackerStatus(r, status, tr) {
   for (const x of hits) await setTableCell(URLS.tracker, TRACKER_TABLE, x._i, H, sc, status);
   forget('tracker'); forget('balance');
 }
-async function writeTracker(t, r, acc) {
+async function writeTracker(t, r, acc, status = 'Approved ') {
   if (isTestMode(await loadSettings())) { await updateReq(t, r, { 'Written To Tracker': 'Test' }); return; } // test mode: the Leaves Tracker is left alone
   const tr = await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers;
-  if (r['Tracker Rows']) { await setTrackerStatus(r, r['Leave Type'] === 'Holiday Cancellation' ? 'Approved Cancellation' : 'Approved ', tr); await updateReq(t, r, { 'Written To Tracker': 'Yes' }); return; }
+  if (status === 'Approved ' && r['Tracker Rows']) { await setTrackerStatus(r, r['Leave Type'] === 'Holiday Cancellation' ? 'Approved Cancellation' : 'Approved ', tr); await updateReq(t, r, { 'Written To Tracker': 'Yes' }); return; }
+  { // rows already in the tracker for this person and these days (from an earlier decision or the old tracker): update their status instead of adding new rows
+    const col = n => H.find(h => h.toLowerCase() === n); const sc = col('status'), nc = col('name'), vc = col('vacation date');
+    if (sc && nc && vc) {
+      const hits = tr.rows.filter(x => norm(x[nc]) === norm(r.Name) && (() => { const d = parseDateCell(x[vc]); return d && r.dateList.includes(dkey(d)); })() && (r['Tracker Rows'] || String(x[col('additional comment')] ?? '').includes(r.ID)));
+      if (hits.length) { for (const x of hits) await setTableCell(URLS.tracker, TRACKER_TABLE, x._i, H, sc, status); forget('tracker'); forget('balance'); await updateReq(t, r, { 'Written To Tracker': 'Yes' }); return; }
+    }
+  }
   let lastFilled = -1; tr.rows.forEach(x => { if (H.some(h => x[h] !== '' && x[h] != null)) lastFilled = x._i; });
   let next = lastFilled + 1; const by = (acc.rows.find(x => x.Email === r['Submitted By']) || {})['Full Name'] || r['Submitted By'];
   for (const d of r.dateList) {
-    const vals = H.map(h => { const k = h.toLowerCase(); return k === 'date' ? dateToSerial(new Date()) : k === 'vacation date' ? dateToSerial(fromKey(d)) : k === 'name' ? r.Name : k === 'role' ? r['Tracker Role'] : k === 'requested by' ? by : k === 'leave type' ? r['Leave Type'] : k === 'status' ? 'Approved ' : k === 'additional comment' ? ('Portal ' + r.ID + (r.Reason ? ' – ' + r.Reason : '')) : ''; });
+    const vals = H.map(h => { const k = h.toLowerCase(); return k === 'date' ? dateToSerial(new Date()) : k === 'vacation date' ? dateToSerial(fromKey(d)) : k === 'name' ? r.Name : k === 'role' ? r['Tracker Role'] : k === 'requested by' ? by : k === 'leave type' ? r['Leave Type'] : k === 'status' ? status : k === 'additional comment' ? ('Portal ' + r.ID + (r.Reason ? ' – ' + r.Reason : '')) : ''; });
     if (next < tr.rows.length) await setRow(URLS.tracker, TRACKER_TABLE, next, vals); else await addRow(URLS.tracker, TRACKER_TABLE, vals);
     next++;
   }
   await updateReq(t, r, { 'Written To Tracker': 'Yes' });
+}
+async function trackerMark(t, r, acc, status) { // Rejected / Cancelled go to the Leaves Tracker too; a failure is logged, the decision still stands
+  if (isTestMode(await loadSettings())) return;
+  try { await writeTracker(t, r, acc, status); await syncLog('request', r.ID, `${status}: ${r.Name}, ${r['Leave Type']}`, 'Ok', 'Written to the Leaves Tracker', ''); }
+  catch (e) { await syncLog('request', r.ID, `${status}: ${r.Name}, ${r['Leave Type']}`, 'Failed', e.message, ''); }
 }
 async function doDecide(u, acc, b) {
   const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Request not found.');
@@ -441,7 +453,7 @@ async function doDecide(u, acc, b) {
   if (r.Status === 'Pending Manager' && REPORTS_TO_GM.includes((acc.rows.find(x => x.Email === r.Email) || {})['Portal Role'])) {
     // older request from a leader / Duty Manager / HR: only the General Manager decides, and that is the final approval
     if (u.role !== 'General Manager') deny('This person reports to the General Manager, so only the General Manager can approve it.');
-    if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note }); return { status: 'Rejected' }; }
+    if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note }); await trackerMark(t, r, acc, 'Rejected'); return { status: 'Rejected' }; }
     if (['Holiday', 'Emergency'].includes(r['Leave Type'])) { const p = acc.rows.find(x => x.Email === r.Email); const m = p && await balanceBlock(p, t.rows, r.dateList, r['Leave Type'], r.ID); if (m) bad(`Can't approve: ${m} Reject it so they can request again.`); }
     await updateReq(t, r, { Status: 'Approved', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note });
     try { await writeTracker(t, r, acc); } catch (e) { throw new HttpError(502, 'Approved, but writing to the Leaves Tracker failed: ' + e.message + '. Use "Retry tracker write".'); }
@@ -452,7 +464,7 @@ async function doDecide(u, acc, b) {
     if (r['Submitted By'] === u.email) deny("You raised this request, so another manager has to approve it.");
     if (!(u.role === 'Duty Manager' || (u.role === 'Team Leader' && mgr === u.email))) deny('Only the team leader or a Duty Manager can approve this step.');
     if (['Holiday', 'Emergency'].includes(r['Leave Type'])) { const p = acc.rows.find(x => x.Email === r.Email); const m = p && await balanceBlock(p, t.rows, r.dateList, r['Leave Type'], r.ID); if (m) bad(`Can't approve: ${m} Reject it so they can request again.`); }
-    if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 1 By': u.email, 'Stage 1 At': now, 'Stage 1 Note': note }); return { status: 'Rejected' }; }
+    if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 1 By': u.email, 'Stage 1 At': now, 'Stage 1 Note': note }); await trackerMark(t, r, acc, 'Rejected'); return { status: 'Rejected' }; }
     const isGM = (acc.rows.find(x => x.Email === r.Email) || {})['Portal Role'] === 'General Manager';
     await updateReq(t, r, { Status: isGM ? 'Approved' : 'Pending GM', 'Stage 1 By': u.email, 'Stage 1 At': now, 'Stage 1 Note': note });
     if (isGM) await writeTracker(t, r, acc);
@@ -461,7 +473,7 @@ async function doDecide(u, acc, b) {
   if (r.Status === 'Pending GM') {
     if (u.role !== 'General Manager') deny('Only the General Manager can give final approval.');
     if (['Holiday', 'Emergency'].includes(r['Leave Type'])) { const p = acc.rows.find(x => x.Email === r.Email); const m = p && await balanceBlock(p, t.rows, r.dateList, r['Leave Type'], r.ID); if (m) bad(`Can't approve: ${m} Reject it so they can request again.`); }
-    if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note }); if (r['Tracker Rows'] && !isTestMode(await loadSettings())) { try { await setTrackerStatus(r, 'Rejected'); } catch (e) { console.error('tracker reject', e.message); } } return { status: 'Rejected' }; }
+    if (!ok) { await updateReq(t, r, { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note }); await trackerMark(t, r, acc, 'Rejected'); return { status: 'Rejected' }; }
     await updateReq(t, r, { Status: 'Approved', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note });
     try { await writeTracker(t, r, acc); } catch (e) { throw new HttpError(502, 'Approved, but writing to the Leaves Tracker failed: ' + e.message + '. Use "Retry tracker write".'); }
     return { status: 'Approved' };
@@ -497,7 +509,7 @@ async function doMigrateLeaves(u, acc, b) {
   }
   forget('req'); forget('tracker'); return { ok: true, dry: false, created: made, skipped };
 }
-async function doCancel(u, b) { const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Request not found.'); if (r.Email !== u.email && r['Submitted By'] !== u.email) deny(); if (!/^Pending/.test(r.Status)) bad('Only pending requests can be cancelled.'); await updateReq(t, r, { Status: 'Cancelled' }); return { ok: true }; }
+async function doCancel(u, b, acc) { const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Request not found.'); if (r.Email !== u.email && r['Submitted By'] !== u.email) deny(); if (!/^Pending/.test(r.Status)) bad('Only pending requests can be cancelled.'); await updateReq(t, r, { Status: 'Cancelled' }); await trackerMark(t, r, acc || await loadAccess(), 'Cancelled'); return { ok: true }; }
 async function doRetry(u, acc, b) { if (!['Duty Manager', 'General Manager'].includes(u.role)) deny(); const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r || r.Status !== 'Approved' || r['Written To Tracker'] === 'Yes') bad('Nothing to retry.'); await writeTracker(t, r, acc); return { ok: true }; }
 /* Swap window: shift and day-off swaps are only for NEXT week (Monday to Sunday). Requests close every Sunday at 17:00 Cairo time;
    after that the week starting the next day is locked and the window reopens on Monday for the week after. */
@@ -625,7 +637,7 @@ async function doCloseNext(u, acc, b) { // admin: send back pending requests tha
   for (const r of hit) {
     const was = r.Status; const patch = was === 'Pending Manager' ? { Status: 'Rejected', 'Stage 1 By': u.email, 'Stage 1 At': now, 'Stage 1 Note': note } : { Status: 'Rejected', 'Stage 2 By': u.email, 'Stage 2 At': now, 'Stage 2 Note': note };
     await updateReq(t, r, patch);
-    if (r['Tracker Rows'] && !isTestMode(st)) { try { await setTrackerStatus(r, 'Rejected'); } catch (e) { /* tracker rows already changed by hand */ } }
+    await trackerMark(t, r, acc, 'Rejected');
     done++;
   }
   await syncLog('request', 'close-next', `${LY + 1} not open: ${done} pending requests sent back`, 'Ok', '', u.email);
@@ -1535,7 +1547,7 @@ export default async function handler(req, res) {
       case 'att': out = await doAttendance(u, acc, b); break;
       case 'req': out = await doRequest(u, acc, b); break;
       case 'decide': out = await doDecide(u, acc, b); break;
-      case 'cancel': out = await doCancel(u, b); break;
+      case 'cancel': out = await doCancel(u, b, acc); break;
       case 'retry': out = await doRetry(u, acc, b); break;
       case 'swap': out = await doSwap(u, acc, b); break;
       case 'swapmate': out = await doSwapMate(u, b); break;
@@ -1576,7 +1588,7 @@ export default async function handler(req, res) {
       case 'golive': out = await doGoLive(u, b); break;
       default: throw new HttpError(404, 'Unknown request.');
     }
-    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], undoleave: ['req', 'tracker'], closenext: ['req', 'tracker'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
+    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req', 'tracker'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], undoleave: ['req', 'tracker'], closenext: ['req', 'tracker'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(out);
   } catch (e) {
