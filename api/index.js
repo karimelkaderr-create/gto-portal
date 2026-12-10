@@ -581,7 +581,7 @@ async function doSwapCancel(u, acc, b) {
   if (r.Status !== 'Approved') bad('Only an approved swap can be cancelled.');
   const reason = String(b.reason || '').trim().slice(0, 200);
   let reverted = false;
-  if (r['Written To Rota'] === 'Yes' && !isTestMode(await loadSettings())) {
+  if (/^Yes/.test(String(r['Written To Rota'] || '')) && !isTestMode(await loadSettings())) {
     try { await rotaApplySwap({ ...r, Type: 'Swap cancelled' }, acc); reverted = true; await syncLog('swap', r.ID, `Cancelled: ${r['Requester Name']} and ${r['Teammate Name']}`, 'Ok', 'Shifts put back in the rota', u.email); }
     catch (e) { await syncLog('swap', r.ID, `Cancel: ${r['Requester Name']} and ${r['Teammate Name']}`, 'Failed', e.message, u.email); bad("The rota sheet couldn't be put back (" + e.message + '). Nothing was cancelled. Fix the problem and try again.'); }
   }
@@ -642,6 +642,44 @@ async function doCloseNext(u, acc, b) { // admin: send back pending requests tha
   }
   await syncLog('request', 'close-next', `${LY + 1} not open: ${done} pending requests sent back`, 'Ok', '', u.email);
   return { ok: true, count: done };
+}
+async function doSyncAudit(u, acc) { // admin, read-only: what still has to reach the rota and the Leaves Tracker, and whether it can
+  if (!u.admin) deny('Admins only.');
+  const out = { swaps: [], leaves: [], tabs: {} }; const cache = new Map();
+  const tabProt = async sheet => { if (sheet in out.tabs) return out.tabs[sheet]; try { out.tabs[sheet] = (await g('GET', `${await wsOf(URLS.rota, sheet)}/protection`)).protected; } catch (e) { out.tabs[sheet] = 'ERROR ' + e.message; } return out.tabs[sheet]; };
+  const clean = v => String(v ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  const sw = await loadSwapsRaw();
+  for (const r of sw.rows.filter(x => x.Status === 'Approved' && !/^(Yes|Test)/.test(String(x['Written To Rota'] || '')))) {
+    const item = { id: r.ID, who: `${r['Requester Name']} ⇄ ${r['Teammate Name']}`, d1: r['Requester Date'], d2: r['Teammate Date'], s1: r['Requester Shift'], s2: r['Teammate Shift'], was: r['Written To Rota'] };
+    try {
+      const A = acc.rows.find(x => x.Email === r['Requester Email']), B = acc.rows.find(x => x.Email === r['Teammate Email']);
+      const la = await rotaLocate(A, r['Requester Date'], cache), lb = await rotaLocate(B, r['Teammate Date'], cache);
+      item.tab = la.sheet; item.protected = await tabProt(la.sheet); if (lb.sheet !== la.sheet) item.protected2 = await tabProt(lb.sheet);
+      item.cellA = await readCell(URLS.rota, la.sheet, la.r, la.c); item.cellB = await readCell(URLS.rota, lb.sheet, lb.r, lb.c);
+      const a = clean(item.cellA), bb = clean(item.cellB), s1 = clean(r['Requester Shift']), s2 = clean(r['Teammate Shift']);
+      item.state = (a === s1 && bb === s2) ? 'not swapped yet' : (a === s2 && bb === s1) ? 'already swapped (by hand)' : 'changed since request';
+    } catch (e) { item.error = e.message; }
+    out.swaps.push(item);
+  }
+  out.edits = [];
+  for (const r of (await loadRotaEditsRaw()).rows.filter(x => x.ID && x.Synced !== 'Yes')) {
+    const item = { id: r.ID, who: r.Name, date: r.Date, shift: r.Shift, by: r['Edited By'] };
+    try { const who = acc.rows.find(x => x.Email === r.Email); const l = await rotaLocate(who, r.Date, cache); item.tab = l.sheet; item.protected = await tabProt(l.sheet); item.cell = await readCell(URLS.rota, l.sheet, l.r, l.c); item.state = clean(item.cell) === clean(r.Shift) ? 'already in the rota' : 'not in the rota yet'; } catch (e) { item.error = e.message; }
+    out.edits.push(item);
+  }
+  const rq = await loadRequestsRaw(); const tr = await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers; const col = n => H.find(h => h.toLowerCase() === n);
+  for (const r of rq.rows.filter(x => x.Status === 'Approved' && !/^(Yes|Test)$/.test(String(x['Written To Tracker'] || '')))) {
+    const hits = tr.rows.filter(x => norm(x[col('name')]) === norm(r.Name) && (() => { const d = parseDateCell(x[col('vacation date')]); return d && r.dateList.includes(dkey(d)); })());
+    out.leaves.push({ id: r.ID, who: r.Name, type: r['Leave Type'], dates: r.dateList, was: r['Written To Tracker'], inTracker: hits.map(x => `${dkey(parseDateCell(x[col('vacation date')]))} ${String(x[col('status')] ?? '').trim() || 'blank'}`) });
+  }
+  return out;
+}
+async function doMarkRota(u, b) { // admin: record that a swap was already copied into the rota by hand, so nobody retries it
+  if (!u.admin) deny('Admins only.');
+  const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r || r.Status !== 'Approved') bad('Approved swap not found.');
+  r['Written To Rota'] = 'Yes (by hand)'; await setRow(URLS.portal, T.swap, r._i, t.headers.map(k => r[k] ?? '')); forget('swaps');
+  await syncLog('swap', r.ID, `Marked as written by hand: ${r['Requester Name']} and ${r['Teammate Name']}`, 'Ok', '', u.email);
+  return { ok: true };
 }
 async function doSwapMate(u, b) {
   const t = await loadSwapsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Swap not found.');
@@ -804,7 +842,7 @@ async function readSyncLog(u) {
 async function doSyncRetry(u, acc, b) {
   if (!(canEditRota(u) || ['Duty Manager', 'General Manager'].includes(u.role))) deny();
   const kind = String(b.kind || ''), ref = String(b.ref || '');
-  if (kind === 'swap') { const t = await loadSwapsRaw(); const sw = t.rows.find(x => x.ID === ref); if (!sw || sw.Status !== 'Approved') bad('Swap not found.'); if (sw['Written To Rota'] === 'Yes') bad('This swap is already in the rota.'); return { status: await syncSwap(t, sw, acc, u.email) }; }
+  if (kind === 'swap') { const t = await loadSwapsRaw(); const sw = t.rows.find(x => x.ID === ref); if (!sw || sw.Status !== 'Approved') bad('Swap not found.'); if (/^Yes/.test(String(sw['Written To Rota'] || ''))) bad('This swap is already in the rota.'); return { status: await syncSwap(t, sw, acc, u.email) }; }
   if (kind === 'rotaedit') { const t = await loadRotaEditsRaw(); const r = t.rows.find(x => x.ID === ref); if (!r) bad('Change not found.'); if (r.Synced === 'Yes') bad('Already in the rota.'); const who = acc.rows.find(x => x.Email === r.Email);
     try { const w = await rotaWriteEdit(who, r.Date, r.Shift); r.Original = r.Original || w.was; r.Synced = 'Yes'; await syncLog('rotaedit', r.ID, `${r.Name} ${r.Date}`, 'Ok', 'Written to the rota', u.email); } catch (e) { await syncLog('rotaedit', r.ID, `${r.Name} ${r.Date}`, 'Failed', e.message, u.email); bad('Still failing: ' + e.message); }
     await setRow(URLS.portal, 'tblRotaEdits', r._i, t.headers.map(k => r[k] ?? '')); forget('rotaedits'); return { status: 'Yes' }; }
@@ -1555,6 +1593,8 @@ export default async function handler(req, res) {
       case 'undoleave': out = await doUndoLeave(u, acc, b); break;
       case 'closenext': out = await doCloseNext(u, acc, b); break;
       case 'rotadiag': out = await doRotaDiag(u, acc, b); break;
+      case 'syncaudit': out = await doSyncAudit(u, acc, b); break;
+      case 'markrota': out = await doMarkRota(u, b); break;
       case 'balpeek': { if (!u.admin) deny('Admins only.'); const v = await sheetValues(URLS.tracker, BALANCE_SHEET); out = { headers: v[0], sample: v.slice(1, 6) }; break; }
       case 'migrateleaves': out = await doMigrateLeaves(u, acc, b); break;
       case 'aux': out = await doAux(u, acc, b); break;
@@ -1588,7 +1628,7 @@ export default async function handler(req, res) {
       case 'golive': out = await doGoLive(u, b); break;
       default: throw new HttpError(404, 'Unknown request.');
     }
-    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req', 'tracker'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], undoleave: ['req', 'tracker'], closenext: ['req', 'tracker'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
+    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req', 'tracker'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], markrota: ['swaps'], undoleave: ['req', 'tracker'], closenext: ['req', 'tracker'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(out);
   } catch (e) {
