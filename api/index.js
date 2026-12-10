@@ -960,8 +960,9 @@ let qCache = null;
 async function loadEvaluations(acc) {
   if (qCache && Date.now() - qCache.at < 120e3) return qCache.items;
   const files = await qualityFiles(); const items = [];
+  const skipped = [];
   for (const [fi, f] of files.entries()) {
-    const names = (await sheetNames(f.url)).filter(n => /evaluation/i.test(n));
+    let names; try { names = (await sheetNames(f.url)).filter(n => /evaluation/i.test(n)); } catch (e) { skipped.push(`${f.month}: ${e.message}`); console.error('quality file', f.month, e.message); continue; } // one file the portal can't open must not break the page
     for (const sheet of names) {
       const v = await sheetValues(f.url, sheet); const hr = v.findIndex(r => r.some(c => /agent'?s name/i.test(String(c)))); if (hr < 0) continue;
       const H = v[hr].map(x => String(x || '').trim());
@@ -983,7 +984,7 @@ async function loadEvaluations(acc) {
       });
     }
   }
-  qCache = { at: Date.now(), items }; return items;
+  items.skipped = skipped; qCache = { at: Date.now(), items }; return items;
 }
 async function loadDisputes() {
   await ensureTable(URLS.portal, 'Disputes', 'tblDisputes', DISPUTE_HEADERS);
