@@ -308,7 +308,7 @@ async function readData(u, acc, parts) {
   if (want('notices') && yes(u.row['Leave & swap notifications'])) jobs.push(safe('Scheduling updates', Promise.all([loadRequests(), loadSwaps(), loadTracker()]).then(([rq, sw]) => {
     const nm = e => { const p = acc.rows.find(x => x.Email === e); return p ? p['Full Name'] : e; };
     const items = [];
-    for (const r of rq.rows) if ((r.Status === 'Approved' || r.Status === 'Rejected') && !/cancellation/i.test(r['Leave Type'] || '')) items.push({ ref: r.ID, status: r.Status, note: r.Status === 'Rejected' ? (r['Stage 2 Note'] || r['Stage 1 Note'] || '') : '', id: 'L' + r.ID + (r.Status === 'Rejected' ? 'r' : ''), kind: 'Leave', who: r.Name, type: r['Leave Type'], dates: r.dateList, by: nm(r['Submitted By']) || r.Name, approvedBy: nm(r['Stage 2 By']) || nm(r['Stage 1 By']), at: String((r.Status === 'Rejected' ? (r['Stage 2 At'] || r['Stage 1 At']) : (r['Stage 2 At'] || r['Stage 1 At'])) || r['Submitted At'] || '') });
+    for (const r of rq.rows) if ((r.Status === 'Approved' || r.Status === 'Rejected') && r['Leave Type'] !== 'Holiday Cancellation') items.push({ ref: r.ID, status: r.Status, note: r.Status === 'Rejected' ? (r['Stage 2 Note'] || r['Stage 1 Note'] || '') : '', id: 'L' + r.ID + (r.Status === 'Rejected' ? 'r' : ''), kind: 'Leave', who: r.Name, type: r['Leave Type'], dates: r.dateList, by: nm(r['Submitted By']) || r.Name, approvedBy: nm(r['Stage 2 By']) || nm(r['Stage 1 By']), at: String((r.Status === 'Rejected' ? (r['Stage 2 At'] || r['Stage 1 At']) : (r['Stage 2 At'] || r['Stage 1 At'])) || r['Submitted At'] || '') });
     for (const r of sw.rows) if (r.Status === 'Approved' || (r.Status === 'Cancelled' && r['Decided By']) || (r.Status === 'Declined' && r['Decided By'])) items.push({ ref: r.ID, status: r.Status === 'Declined' ? 'Rejected' : r.Status, note: r.Status === 'Approved' ? '' : r.Note, id: 'S' + r.ID + (r.Status === 'Cancelled' ? 'x' : r.Status === 'Declined' ? 'r' : ''), kind: r.Type || 'Swap', who: r['Requester Name'], with: r['Teammate Name'], dates: [...new Set([r['Requester Date'], r['Teammate Date']].filter(Boolean))], by: r['Requester Name'], approvedBy: nm(r['Decided By']) || r['Decided By'], at: String(r['Decided At'] || ''), a: r['Requester Shift'], b: r['Teammate Shift'] });
     items.sort((x, y) => (x.at < y.at ? 1 : -1)); out.notices = { rows: items.slice(0, 80) };
   })));
@@ -416,11 +416,20 @@ async function capacityFull(person, dates, reqs) {
 async function doRequest(u, acc, b) {
   const target = normEmail(b.email || u.email); const person = acc.rows.find(r => r.Email === target); if (!person) bad('Person not found.');
   if (target !== u.email && !canRaiseForOthers(u)) deny('You can only request leave for yourself.');
-  const type = String(b.type || ''); const allowed = canRaiseForOthers(u) ? ['Holiday', 'Emergency', 'UPL', 'Sick'] : ['Holiday', 'Emergency'];
+  const type = String(b.type || ''); const allowed = canRaiseForOthers(u) ? ['Holiday', 'Emergency', 'UPL', 'Sick', 'Cancellation'] : ['Holiday', 'Emergency', 'Cancellation'];
   if (!allowed.includes(type)) deny(`You can't request ${type} leave.`);
   const dates = [...new Set((b.dates || []).filter(isKey))].sort(); if (!dates.length || dates.length > 62) bad('Pick between 1 and 62 days.');
   const t = await loadRequestsRaw();
-  if (t.rows.some(r => r.Email === target && /^Pending|^Approved/.test(r.Status) && r.dateList.some(d => dates.includes(d)))) bad('There is already a request covering one of these days.');
+  if (type === 'Cancellation') { // cancel days of approved leave: only days that really are approved in the Leaves Tracker
+    const tr = await loadTracker(); const keys = nameKeys(person);
+    const ok = new Set(tr.items.filter(x => keys.includes(x.n) && x.approved && !x.cancelled && x.date).map(x => x.date));
+    const bad1 = dates.filter(d => !ok.has(d)); if (bad1.length) bad(`These days are not approved leave, so they can't be cancelled: ${bad1.join(', ')}.`);
+    if (t.rows.some(r => r.Email === target && r['Leave Type'] === 'Cancellation' && /^Pending/.test(r.Status) && r.dateList.some(d => dates.includes(d)))) bad('A cancellation for one of these days is already waiting for approval.');
+    if (b.check) return { ok: true, check: true, exception: false, blocked: false, full: [] };
+    const row = { ID: uid('R'), 'Submitted At': new Date().toISOString(), Email: target, Name: person['Full Name'], 'Tracker Role': person['Tracker Role'], 'Leave Type': type, Dates: dates.join(', '), Days: dates.length, Reason: String(b.reason || '').slice(0, 300), 'Submitted By': u.email, Status: REPORTS_TO_GM.includes(person['Portal Role']) ? 'Pending GM' : 'Pending Manager' };
+    await addRow(URLS.portal, T.req, rowFor(t.headers, row)); forget('requests'); return { ok: true, id: row.ID, status: row.Status };
+  }
+  if (t.rows.some(r => r.Email === target && /^Pending|^Approved/.test(r.Status) && r['Leave Type'] !== 'Cancellation' && r.dateList.some(d => dates.includes(d)))) bad('There is already a request covering one of these days.');
   { const blockMsg = await balanceBlock(person, t.rows, dates, type); if (blockMsg) bad(blockMsg); } // zero or too little balance, by year, also when a leader submits for someone
   let exception = false, exNote = '';
   if (['Holiday', 'UPL'].includes(type)) {
@@ -452,6 +461,12 @@ async function setTrackerStatus(r, status, tr) {
 async function writeTracker(t, r, acc, status = 'Approved ') {
   if (isTestMode(await loadSettings())) { await updateReq(t, r, { 'Written To Tracker': 'Test' }); return; } // test mode: the Leaves Tracker is left alone
   const tr = await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers;
+  if (r['Leave Type'] === 'Cancellation') { // approved cancellation: the approved rows for these days become "Cancelled", so the days count again in the balance
+    if (status !== 'Approved ') return; const col = n => H.find(h => h.toLowerCase() === n); const sc = col('status'), nc = col('name'), vc = col('vacation date');
+    const hits = tr.rows.filter(x => norm(x[nc]) === norm(r.Name) && /^approved/i.test(String(x[sc] ?? '').trim()) && !/cancel/i.test(String(x[sc] ?? '')) && (() => { const d = parseDateCell(x[vc]); return d && r.dateList.includes(dkey(d)); })());
+    for (const x of hits) await setTableCell(URLS.tracker, TRACKER_TABLE, x._i, H, sc, 'Cancelled');
+    forget('tracker'); forget('balance'); await updateReq(t, r, { 'Written To Tracker': 'Yes' }); return;
+  }
   if (status === 'Approved ' && r['Tracker Rows']) { await setTrackerStatus(r, r['Leave Type'] === 'Holiday Cancellation' ? 'Approved Cancellation' : 'Approved ', tr); await updateReq(t, r, { 'Written To Tracker': 'Yes' }); return; }
   { // rows already in the tracker for this person and these days (from an earlier decision or the old tracker): update their status instead of adding new rows
     const col = n => H.find(h => h.toLowerCase() === n); const sc = col('status'), nc = col('name'), vc = col('vacation date');
@@ -470,7 +485,7 @@ async function writeTracker(t, r, acc, status = 'Approved ') {
   await updateReq(t, r, { 'Written To Tracker': 'Yes' });
 }
 async function trackerMark(t, r, acc, status) { // Rejected / Cancelled go to the Leaves Tracker too; a failure is logged, the decision still stands
-  if (isTestMode(await loadSettings())) return;
+  if (isTestMode(await loadSettings()) || r['Leave Type'] === 'Cancellation') return; // a rejected or withdrawn cancellation leaves the approved rows as they are
   try { await writeTracker(t, r, acc, status); await syncLog('request', r.ID, `${status}: ${r.Name}, ${r['Leave Type']}`, 'Ok', 'Written to the Leaves Tracker', ''); }
   catch (e) { await syncLog('request', r.ID, `${status}: ${r.Name}, ${r['Leave Type']}`, 'Failed', e.message, ''); }
 }

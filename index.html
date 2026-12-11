@@ -468,7 +468,7 @@ function rowsToObjects(values){ const h = values[0].map(x=>String(x??'').trim())
 const ROLES = ['Agent','Team Leader','Duty Manager','General Manager','HR','Quality'];
 const LEAVE_TYPES_ALL = ['Holiday','Emergency','UPL','Sick'];
 const LEAVE_SHORT = {Holiday:'Holiday',Emergency:'Emergency',UPL:'Unpaid leave',Sick:'Sick'};
-const LEAVE_LABEL = {Holiday:'PTO (Holiday)',Emergency:'Emergency',UPL:'UPL',Sick:'Sick'};
+const LEAVE_LABEL = {Holiday:'PTO (Holiday)',Emergency:'Emergency',UPL:'UPL',Sick:'Sick',Cancellation:'Cancel approved leave'};
 const isMgr = u => u && ['Team Leader','Duty Manager','General Manager','HR'].includes(u.role);
 const canRaiseForOthers = u => ['Team Leader','Duty Manager','General Manager'].includes(u.role);
 
@@ -1572,18 +1572,34 @@ async function paintMyReqs(list){
 }
 async function reqForm(){
   const u=S.me; const acc=(await S.D.access()).rows.filter(r=>ROLES.includes(String(r['Portal Role']).trim()) && !/^no$/i.test(String(r.Active||'').trim()));
-  const types = canRaiseForOthers(u) ? LEAVE_TYPES_ALL : ['Holiday','Emergency'];
+  const types = (canRaiseForOthers(u) ? LEAVE_TYPES_ALL : ['Holiday','Emergency']).concat(['Cancellation']);
   $('#reqform').innerHTML = `
     ${canRaiseForOthers(u)?`<label class="f">For</label><select id="rfor" class="i"><option value="${u.email}">Myself</option>${acc.filter(r=>r.Email&&r.Email!==u.email).sort((a,b)=>a['Full Name']<b['Full Name']?-1:1).map(r=>`<option value="${r.Email}">${esc(r['Full Name'])} (${esc(r['Portal Role'])})</option>`).join('')}</select>`:''}
     <label class="f">Leave type</label><select id="rtype" class="i">${types.map(t=>`<option value="${t}">${LEAVE_LABEL[t]}</option>`).join('')}</select>
-    <div class="row"><div style="flex:1"><label class="f">From</label><input type="date" id="rfrom" class="i"></div><div style="flex:1"><label class="f">To</label><input type="date" id="rto" class="i"></div></div>
+    <div class="row" id="rrange"><div style="flex:1"><label class="f">From</label><input type="date" id="rfrom" class="i"></div><div style="flex:1"><label class="f">To</label><input type="date" id="rto" class="i"></div></div>
+    <div id="rcancel" style="display:none"><label class="f">Approved leave to cancel</label><select id="rcblock" class="i"></select><div class="muted" style="font-size:12.5px;margin-top:6px">Tick the days that are no longer needed. Only approved leave can be picked.</div></div>
     <div id="rdates" class="datechips" style="margin-top:8px"></div>
     <label class="f">Reason / comment</label><textarea id="rreason" class="i" rows="2"></textarea>
     <div class="alert info" style="margin-top:10px">Days are deducted from the balance of the year they fall in. ${leaveYear()+1} requests${nextYearOpen()?' are open.':' will open soon, once the balances are updated.'} If the balance is zero a request can't be submitted, by you or on your behalf.</div>
     <div id="rwarn" style="margin-top:10px"></div>
     <button class="btn primary big" id="rsend" style="margin-top:8px;width:100%">Send request</button>`;
   const today = dkey(new Date()); $('#rfrom').value=today; $('#rto').value=today;
+  const cancelBlocks = async target => { // approved leave of this person, grouped into blocks; days already in a pending cancellation are left out
+    const st=await leaveStats(target); const reqs=(await S.D.requests()).rows; const held=new Set(reqs.filter(r=>r.Email===target.Email&&r['Leave Type']==='Cancellation'&&/^Pending/.test(r.Status)).flatMap(r=>r.dateList));
+    const items=st.mine.filter(x=>x.approved&&!x.cancelled&&x.date&&['Holiday','Emergency','UPL','Sick'].includes(x.type)&&!held.has(x.date)).sort((a,b)=>a.date<b.date?-1:1);
+    const out=[]; for (const x of items){ const last=out[out.length-1]; if (last&&last.type===x.type&&(fromKey(x.date)-fromKey(last.days[last.days.length-1]))/864e5<=3) last.days.push(x.date); else out.push({type:x.type,days:[x.date]}); }
+    return out.reverse();
+  };
+  const paintCancel = async () => {
+    const target = await personByEmail(($('#rfor')||{}).value||u.email); const blocks=await cancelBlocks(target); S._cblocks=blocks;
+    const lbl=b=>`${LEAVE_LABEL[b.type]||b.type} · ${fmtDate(b.days[0])}${b.days.length>1?' to '+fmtDate(b.days[b.days.length-1]):''} (${b.days.length} ${b.days.length===1?'day':'days'})`;
+    $('#rcblock').innerHTML = blocks.length ? blocks.map((b,i)=>`<option value="${i}">${esc(lbl(b))}</option>`).join('') : '<option value="">No approved leave to cancel</option>';
+    const show=()=>{ const b=blocks[+$('#rcblock').value]; $('#rdates').innerHTML = b ? b.days.map(d=>`<label><input type="checkbox" value="${d}" checked> ${fmtDate(d)} <span class="muted">${d.slice(0,4)}</span></label>`).join('') : ''; $('#rdates').querySelectorAll('input').forEach(i=>i.onchange=warn); warn(); };
+    $('#rcblock').onchange=show; show();
+  };
   const refresh = async () => {
+    const isC=$('#rtype').value==='Cancellation'; $('#rrange').style.display=isC?'none':''; $('#rcancel').style.display=isC?'':'none';
+    if (isC) return paintCancel();
     const f=$('#rfrom').value, t=$('#rto').value; if (!f||!t) return;
     let a=fromKey(f), b=fromKey(t); if (b<a) [a,b]=[b,a]; const days=[];
     for (let d=new Date(a); d<=b && days.length<62; d=addDays(d,1)) days.push(d);
@@ -1595,6 +1611,10 @@ async function reqForm(){
   };
   const warn = async () => {
     const target = await personByEmail(($('#rfor')||{}).value||u.email);
+    if ($('#rtype').value==='Cancellation'){ const sel=[...document.querySelectorAll('#rdates input:checked')].map(i=>i.value); const LYc=leaveYear();
+      const a=sel.filter(d=>+d.slice(0,4)<=LYc).length, b2=sel.filter(d=>+d.slice(0,4)>LYc).length;
+      $('#rwarn').innerHTML = sel.length ? `<div class="alert ok" style="margin-bottom:6px">If approved, <b>${sel.length} ${sel.length===1?'day goes':'days go'} back</b> to the balance${a&&b2?` (${a} to ${LYc}, ${b2} to ${LYc+1})`:b2?` for ${LYc+1}`:` for ${LYc}`}, and the normal shifts return on the schedule.</div>` : '';
+      $('#rsend').disabled=!sel.length; $('#rsend').textContent='Send cancellation request'; return; }
     const sel=[...document.querySelectorAll('#rdates input:checked')].map(i=>i.value);
     const type=$('#rtype').value; const st=await leaveStats(target); const lim=S.settings.EmergencyLimit; const msgs=[];
     if (type==='Emergency' && st.emerg+sel.length>lim) msgs.push(['bad',`This takes ${esc(target['Full Name'])} to ${st.emerg+sel.length} emergency days (limit ${lim}). It will be flagged to managers.`]);
@@ -1637,13 +1657,14 @@ async function reqForm(){
     if (busy.length) msgs.push(['info',`Already off in ${esc(role||'this role')}: `+busy.map(([d,n])=>`${fmtDate(d)} <b>${n}</b>`).join(', ')]);
     $('#rwarn').innerHTML = msgs.map(m=>`<div class="alert ${m[0]}" style="margin-bottom:6px">${m[1]}</div>`).join('');
   };
-  ['rfrom','rto'].forEach(id=>$('#'+id).onchange=refresh); $('#rtype').onchange=warn; $('#rfor')&&($('#rfor').onchange=refresh);
+  ['rfrom','rto'].forEach(id=>$('#'+id).onchange=refresh); $('#rtype').onchange=()=>{ if ($('#rtype').value==='Cancellation' || $('#rrange').style.display==='none') refresh(); else warn(); }; $('#rfor')&&($('#rfor').onchange=refresh);
   await refresh();
   $('#rsend').onclick = async () => {
     const target = await personByEmail(($('#rfor')||{}).value||u.email);
     const sel=[...document.querySelectorAll('#rdates input:checked')].map(i=>i.value);
     if (!sel.length) return toast('Pick at least one day');
-    const dupe = (await S.D.requests(true)).rows.some(r=>r.Email===target.Email && /^Pending|Approved/.test(r.Status) && r.dateList.some(d=>sel.includes(d)));
+    const isC=$('#rtype').value==='Cancellation';
+    const dupe = (await S.D.requests(true)).rows.some(r=>r.Email===target.Email && (isC ? (r['Leave Type']==='Cancellation' && /^Pending/.test(r.Status)) : (r['Leave Type']!=='Cancellation' && /^Pending|Approved/.test(r.Status))) && r.dateList.some(d=>sel.includes(d)));
     if (dupe) return toast('There is already a request covering one of these days');
     $('#rsend').disabled=true;
     try{
