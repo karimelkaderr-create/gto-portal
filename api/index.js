@@ -363,6 +363,13 @@ async function balanceBlock(person, reqs, dates, type, excludeId) {
   let cur = 0, next = 0, later = 0; dates.forEach(d => { const y = +d.slice(0, 4); if (y <= LY) cur++; else if (y === LY + 1) next++; else later++; });
   if (later) return `Requests for ${LY + 2} and later are not open yet.`;
   const bal = await ptoLeft(person, reqs, excludeId);
+  if (type === 'Holiday') { // balance not active yet: no Holiday before the activation date (2026: Allowance start date, 2027: Can take leave from)
+    const all = await loadBalance(); const b = nameKeys(person).map(k => all[k]).find(Boolean);
+    if (b) { const fmt = k => fromKey(k).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+      const early26 = b.allowanceStart && dates.filter(d => +d.slice(0, 4) <= LY && d < b.allowanceStart), early27 = b.from2027 && dates.filter(d => +d.slice(0, 4) === LY + 1 && d < b.from2027);
+      if (early26 && early26.length) return `${n}'s leave balance isn't active yet. It starts on ${fmt(b.allowanceStart)}, so Holiday can't be requested before that date.`;
+      if (early27 && early27.length) return `${n}'s ${LY + 1} leave balance starts on ${fmt(b.from2027)}, so Holiday can't be requested before that date.`; }
+  }
   if (next) {
     if (!openNextYear(st)) return `${LY + 1} requests are not open yet. They will open soon, once the ${LY + 1} balances are updated.`;
     if (bal) {

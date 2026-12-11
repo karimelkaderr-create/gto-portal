@@ -1588,6 +1588,12 @@ async function reqForm(){
     const type=$('#rtype').value; const st=await leaveStats(target); const lim=S.settings.EmergencyLimit; const msgs=[];
     if (type==='Emergency' && st.emerg+sel.length>lim) msgs.push(['bad',`This takes ${esc(target['Full Name'])} to ${st.emerg+sel.length} emergency days (limit ${lim}). It will be flagged to managers.`]);
     const nm=esc(target['Full Name']); let over=false; const LY=leaveYear();
+    if (type==='Holiday' && sel.length && st.b){ // balance not active yet
+      const LYa=leaveYear(); const a26=st.b.allowanceStart?dkey(st.b.allowanceStart):null, a27=st.b.from2027||null;
+      const e26=a26&&sel.filter(d=>+d.slice(0,4)<=LYa&&d<a26), e27=a27&&sel.filter(d=>+d.slice(0,4)===LYa+1&&d<a27);
+      if (e26&&e26.length){ over=true; msgs.push(['bad',`${esc(target['Full Name'])}'s leave balance isn't active yet. It starts on <b>${fmtDate(a26)}</b>, so Holiday can't be requested before that date.`]); }
+      else if (e27&&e27.length){ over=true; msgs.push(['bad',`${esc(target['Full Name'])}'s ${LYa+1} leave balance starts on <b>${fmtDate(a27)}</b>, so Holiday can't be requested before that date.`]); }
+    }
     if (['Holiday','Emergency'].includes(type) && sel.length){
       const cur=sel.filter(d=>+d.slice(0,4)<=LY).length, nxt=sel.filter(d=>+d.slice(0,4)===LY+1).length, far=sel.filter(d=>+d.slice(0,4)>LY+1).length;
       const pendNext = (await S.D.requests()).rows.filter(r=>r.Email===target.Email && /^Pending/.test(r.Status) && ['Holiday','Emergency'].includes(r['Leave Type'])).reduce((a,r)=>a+r.dateList.filter(d=>+d.slice(0,4)>LY).length,0);
