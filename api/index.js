@@ -1603,7 +1603,7 @@ export default async function handler(req, res) {
         if (row) await setRow(URLS.portal, 'tblQualityFiles', row._i, vals); else await addRow(URLS.portal, 'tblQualityFiles', vals);
         qCache = null; out = { ok: true, files: await qualityFiles() }; break; }
       case 'markrota': out = await doMarkRota(u, b); break;
-      case 'balpeek': { if (!u.admin) deny('Admins only.'); const v = await sheetValues(URLS.tracker, BALANCE_SHEET); out = { headers: v[0], sample: v.slice(1, 6) }; break; }
+      case 'balpeek': { if (!u.admin) deny('Admins only.'); const v = await sheetValues(URLS.tracker, b.sheet || BALANCE_SHEET); out = { headers: v[0], sample: v.slice(1, 6), rows: v.length }; break; }
       case 'migrateleaves': out = await doMigrateLeaves(u, acc, b); break;
       case 'aux': out = await doAux(u, acc, b); break;
       case 'auxdelete': out = await doAuxDelete(u, acc, b); break;
