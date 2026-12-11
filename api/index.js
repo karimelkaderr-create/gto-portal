@@ -413,6 +413,9 @@ async function capacityFull(person, dates, reqs) {
   reqs.forEach(r => { if (/^Pending/.test(r.Status) && r.Email !== person.Email && capGroup(r['Tracker Role']).key === grp.key) r.dateList.forEach(d => { if (dates.includes(d)) add(d, norm(r.Name)); }); });
   return { group: grp, full: dates.filter(d => (per[d] ? per[d].size : 0) >= grp.cap).map(d => ({ date: d, off: per[d].size, cap: grp.cap })) };
 }
+// a Duty Manager raising a request for someone else counts as the manager approval, so it goes straight to the General Manager
+const dmRaised = (u, target) => u.role === 'Duty Manager' && target !== u.email;
+const dmStage = (u, target) => dmRaised(u, target) ? { 'Stage 1 By': u.email, 'Stage 1 At': new Date().toISOString(), 'Stage 1 Note': 'Raised by a Duty Manager' } : {};
 async function doRequest(u, acc, b) {
   const target = normEmail(b.email || u.email); const person = acc.rows.find(r => r.Email === target); if (!person) bad('Person not found.');
   if (target !== u.email && !canRaiseForOthers(u)) deny('You can only request leave for yourself.');
@@ -428,7 +431,7 @@ async function doRequest(u, acc, b) {
     const bad1 = dates.filter(d => !ok.has(d)); if (bad1.length) bad(`These days are not approved leave, so they can't be cancelled: ${bad1.join(', ')}.`);
     if (t.rows.some(r => r.Email === target && r['Leave Type'] === 'Cancellation' && /^Pending/.test(r.Status) && r.dateList.some(d => dates.includes(d)))) bad('A cancellation for one of these days is already waiting for approval.');
     if (b.check) return { ok: true, check: true, exception: false, blocked: false, full: [] };
-    const row = { ID: uid('R'), 'Submitted At': new Date().toISOString(), Email: target, Name: person['Full Name'], 'Tracker Role': person['Tracker Role'], 'Leave Type': type, Dates: dates.join(', '), Days: dates.length, Reason: String(b.reason || '').slice(0, 300), 'Submitted By': u.email, Status: REPORTS_TO_GM.includes(person['Portal Role']) ? 'Pending GM' : 'Pending Manager' };
+    const row = { ID: uid('R'), 'Submitted At': new Date().toISOString(), Email: target, Name: person['Full Name'], 'Tracker Role': person['Tracker Role'], 'Leave Type': type, Dates: dates.join(', '), Days: dates.length, Reason: String(b.reason || '').slice(0, 300), 'Submitted By': u.email, Status: (REPORTS_TO_GM.includes(person['Portal Role']) || dmRaised(u, target)) ? 'Pending GM' : 'Pending Manager', ...dmStage(u, target) };
     await addRow(URLS.portal, T.req, rowFor(t.headers, row)); forget('requests'); return { ok: true, id: row.ID, status: row.Status };
   }
   if (t.rows.some(r => r.Email === target && /^Pending|^Approved/.test(r.Status) && r['Leave Type'] !== 'Cancellation' && r.dateList.some(d => dates.includes(d)))) bad('There is already a request covering one of these days.');
@@ -445,7 +448,7 @@ async function doRequest(u, acc, b) {
     }
     if (b.check) return { ok: true, check: true, exception: false, blocked: false, ...cap };
   } else if (b.check) return { ok: true, check: true, exception: false, blocked: false, full: [] };
-  const row = { ID: uid('R'), 'Submitted At': new Date().toISOString(), Email: target, Name: person['Full Name'], 'Tracker Role': person['Tracker Role'], 'Leave Type': type, Dates: dates.join(', '), Days: dates.length, Reason: String(b.reason || '').slice(0, 300), 'Submitted By': u.email, Status: (exception || REPORTS_TO_GM.includes(person['Portal Role'])) ? 'Pending GM' : 'Pending Manager', 'Written To Tracker': 'No', Exception: exception ? 'Yes' : '', 'Exception Note': exNote };
+  const row = { ID: uid('R'), 'Submitted At': new Date().toISOString(), Email: target, Name: person['Full Name'], 'Tracker Role': person['Tracker Role'], 'Leave Type': type, Dates: dates.join(', '), Days: dates.length, Reason: String(b.reason || '').slice(0, 300), 'Submitted By': u.email, Status: (exception || REPORTS_TO_GM.includes(person['Portal Role']) || dmRaised(u, target)) ? 'Pending GM' : 'Pending Manager', ...dmStage(u, target), 'Written To Tracker': 'No', Exception: exception ? 'Yes' : '', 'Exception Note': exNote };
   await addRow(URLS.portal, T.req, rowFor(t.headers, row));
   return { ok: true, id: row.ID };
 }
