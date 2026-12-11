@@ -1039,6 +1039,7 @@ function nextYearBal(st, reqs, email){ // next year's numbers from the 2027 tab,
   const pend=(reqs||[]).filter(r=>r.Email===email && /^Pending/.test(r.Status) && ['Holiday','Emergency'].includes(r['Leave Type'])).reduce((a,r)=>a+r.dateList.filter(d=>+d.slice(0,4)===NY).length,0);
   const C=b.carry2027||0; return { NY, total:b.allow2027, carry:C, ent:b.allow2027!=null?b.allow2027-C:null, rem:b.rem2027-pend, pend, from:b.from2027 };
 }
+const cancelFrom = () => { const t=dkey(new Date()); return t<='2026-12-31' ? '2026-12-01' : t; }; // cancellations: future days only, but December 2026 is open in full for the old requests
 const testMode = () => /^(on|yes|true|1)$/i.test(String((S.settings||{}).TestMode??'').trim());
 const creditsOn = u => { const m=creditsMode(); return m==='Everyone' || (m==='Leads' && ['Team Leader','Duty Manager','General Manager','HR'].includes(u.role)); };
 const canNotes = u => yes((u.row||{})['Leave & swap notifications']);
@@ -1577,7 +1578,7 @@ async function reqForm(){
     ${canRaiseForOthers(u)?`<label class="f">For</label><select id="rfor" class="i"><option value="${u.email}">Myself</option>${acc.filter(r=>r.Email&&r.Email!==u.email).sort((a,b)=>a['Full Name']<b['Full Name']?-1:1).map(r=>`<option value="${r.Email}">${esc(r['Full Name'])} (${esc(r['Portal Role'])})</option>`).join('')}</select>`:''}
     <label class="f">Leave type</label><select id="rtype" class="i">${types.map(t=>`<option value="${t}">${LEAVE_LABEL[t]}</option>`).join('')}</select>
     <div class="row" id="rrange"><div style="flex:1"><label class="f">From</label><input type="date" id="rfrom" class="i"></div><div style="flex:1"><label class="f">To</label><input type="date" id="rto" class="i"></div></div>
-    <div id="rcancel" style="display:none"><label class="f">Approved leave to cancel</label><select id="rcblock" class="i"></select><div class="muted" style="font-size:12.5px;margin-top:6px">Tick the days that are no longer needed. Only approved leave can be picked.</div></div>
+    <div id="rcancel" style="display:none"><label class="f">Approved leave to cancel</label><select id="rcblock" class="i"></select><div class="muted" style="font-size:12.5px;margin-top:6px">Tick the days that are no longer needed. Only approved leave can be picked (from today onwards; all of December 2026 for now).</div></div>
     <div id="rdates" class="datechips" style="margin-top:8px"></div>
     <label class="f">Reason / comment</label><textarea id="rreason" class="i" rows="2"></textarea>
     <div class="alert info" style="margin-top:10px">Days are deducted from the balance of the year they fall in. ${leaveYear()+1} requests${nextYearOpen()?' are open.':' will open soon, once the balances are updated.'} If the balance is zero a request can't be submitted, by you or on your behalf.</div>
@@ -1586,7 +1587,7 @@ async function reqForm(){
   const today = dkey(new Date()); $('#rfrom').value=today; $('#rto').value=today;
   const cancelBlocks = async target => { // approved leave of this person, grouped into blocks; days already in a pending cancellation are left out
     const st=await leaveStats(target); const reqs=(await S.D.requests()).rows; const held=new Set(reqs.filter(r=>r.Email===target.Email&&r['Leave Type']==='Cancellation'&&/^Pending/.test(r.Status)).flatMap(r=>r.dateList));
-    const items=st.mine.filter(x=>x.approved&&!x.cancelled&&x.date&&['Holiday','Emergency','UPL','Sick'].includes(x.type)&&!held.has(x.date)).sort((a,b)=>a.date<b.date?-1:1);
+    const from=cancelFrom(); const items=st.mine.filter(x=>x.approved&&!x.cancelled&&x.date&&x.date>=from&&['Holiday','Emergency','UPL','Sick'].includes(x.type)&&!held.has(x.date)).sort((a,b)=>a.date<b.date?-1:1);
     const out=[]; for (const x of items){ const last=out[out.length-1]; if (last&&last.type===x.type&&(fromKey(x.date)-fromKey(last.days[last.days.length-1]))/864e5<=3) last.days.push(x.date); else out.push({type:x.type,days:[x.date]}); }
     return out.reverse();
   };
