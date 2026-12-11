@@ -423,7 +423,7 @@ async function doRequest(u, acc, b) {
   if (type === 'Cancellation') { // cancel days of approved leave: only days that really are approved in the Leaves Tracker
     const tr = await loadTracker(); const keys = nameKeys(person);
     const ok = new Set(tr.items.filter(x => keys.includes(x.n) && x.approved && !x.cancelled && x.date).map(x => x.date));
-    const today = dkey(new Date()), from = today <= '2026-12-31' ? '2026-12-01' : today; // future days only; all of December 2026 allowed for now
+    const from = process.env.CANCEL_FUTURE_ONLY === 'yes' ? dkey(new Date()) : ''; // for now any approved day can be cancelled; set CANCEL_FUTURE_ONLY=yes later for future days only
     const early = dates.filter(d => d < from); if (early.length) bad(`Only approved leave from ${from} onwards can be cancelled.`);
     const bad1 = dates.filter(d => !ok.has(d)); if (bad1.length) bad(`These days are not approved leave, so they can't be cancelled: ${bad1.join(', ')}.`);
     if (t.rows.some(r => r.Email === target && r['Leave Type'] === 'Cancellation' && /^Pending/.test(r.Status) && r.dateList.some(d => dates.includes(d)))) bad('A cancellation for one of these days is already waiting for approval.');
