@@ -233,7 +233,17 @@ async function loadTrackerRaw() {
   });
   return t;
 }
-async function loadBalance() { return cached('balance', 300000.0, loadBalanceRaw); }
+async function loadBalance() { return cached('balance', 300000.0, async () => { const out = await loadBalanceRaw(); try { await addNextYearBalance(out); } catch (e) { console.error('2027 balance tab', e.message); } return out; }); }
+// Next year's balance lives in its own tab of the Leaves Tracker (named after the year, e.g. "2027"): header row with Employee / Total available / Remaining
+async function addNextYearBalance(out) {
+  const name = process.env.BALANCE_NEXT_SHEET || '2027'; const v = await sheetValues(URLS.tracker, name);
+  const hr = v.findIndex(r => r.some(c => /^employee$/i.test(String(c).trim())) && r.some(c => /^remaining$/i.test(String(c).trim()))); if (hr < 0) return;
+  const h = v[hr].map(x => String(x ?? '').trim().toLowerCase()); const ci = n => h.indexOf(n);
+  const cE = ci('employee'), cT = ci('total available') >= 0 ? ci('total available') : ci('2027 entitlement'), cR = ci('remaining'), cF = ci('can take leave from'), cEm = ci('emergency left');
+  const num = x => typeof x === 'number' && isFinite(x) ? x : null;
+  v.slice(hr + 1).forEach(r => { const n = norm(r[cE]); if (!n) return; const b = out[n] || (out[n] = { allowance: 0, start: null, allowanceStart: null, remaining: null });
+    b.allow2027 = num(r[cT]); b.rem2027 = num(r[cR]); const f = cF >= 0 ? parseDateCell(r[cF]) : null; b.from2027 = f ? dkey(f) : null; b.emLeft2027 = cEm >= 0 ? num(r[cEm]) : null; });
+}
 async function loadBalanceRaw() {
   const v = await sheetValues(URLS.tracker, BALANCE_SHEET); const h = v[0].map(x => String(x ?? '').trim().toLowerCase()); const last = n => h.lastIndexOf(n);
   const cA = last('agent'), cAl = last('allowance'), cS = last('start date'), cAs = last('allowance start date'), cRem = last('remaining allowance'), cA27 = last('2027 allowance'), cR27 = last('2027 remaining'); const out = {};
