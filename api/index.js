@@ -1643,6 +1643,11 @@ export default async function handler(req, res) {
       case 'closenext': out = await doCloseNext(u, acc, b); break;
       case 'rotadiag': out = await doRotaDiag(u, acc, b); break;
       case 'syncaudit': out = await doSyncAudit(u, acc, b); break;
+      case 'reroute': { // admin: apply the "raised by a Duty Manager / Team Leader goes straight to the GM" rule to a request sent before it existed
+        if (!u.admin) deny('Admins only.'); const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r || r.Status !== 'Pending Manager') bad('Request not found or not waiting for a manager.');
+        const by = acc.rows.find(x => x.Email === r['Submitted By']); if (!by || !['Duty Manager', 'Team Leader'].includes(by['Portal Role']) || r['Submitted By'] === r.Email) bad('Only requests a Duty Manager or Team Leader raised for someone else can be moved.');
+        await updateReq(t, r, { Status: 'Pending GM', 'Stage 1 By': r['Submitted By'], 'Stage 1 At': new Date().toISOString(), 'Stage 1 Note': `Raised by a ${by['Portal Role']} (moved to the General Manager by ${u.name || u.email})` });
+        out = { ok: true }; break; }
       case 'qfile': { // admin: add or update one month in Quality Files
         if (!u.admin) deny('Admins only.'); const month = String(b.month || '').trim(), link = String(b.link || '').trim().split('?')[0];
         if (!month || !/^https:\/\//.test(link)) bad('Give a month and an https link.');
@@ -1684,7 +1689,7 @@ export default async function handler(req, res) {
       case 'golive': out = await doGoLive(u, b); break;
       default: throw new HttpError(404, 'Unknown request.');
     }
-    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req', 'tracker'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], markrota: ['swaps'], undoleave: ['req', 'tracker'], closenext: ['req', 'tracker'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
+    ({ att: ['att'], req: ['req'], decide: ['req', 'tracker'], migrateleaves: ['req', 'tracker'], cancel: ['req', 'tracker'], retry: ['req', 'tracker'], swap: ['swaps'], swapmate: ['swaps'], swapcancel: ['swaps'], markrota: ['swaps'], reroute: ['req'], undoleave: ['req', 'tracker'], closenext: ['req', 'tracker'], aux: ['aux'], auxdelete: ['aux'], swapdecide: ['swaps'], swapcancel: ['swaps'], access: ['access'], update: ['updates'], kbedit: ['kbedits'] }[route] || []).forEach(k => forget(k));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(out);
   } catch (e) {
