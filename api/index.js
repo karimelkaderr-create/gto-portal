@@ -247,7 +247,7 @@ async function addNextYearBalance(out) {
 async function loadBalanceRaw() {
   const v = await sheetValues(URLS.tracker, BALANCE_SHEET); const h = v[0].map(x => String(x ?? '').trim().toLowerCase()); const last = n => h.lastIndexOf(n);
   const cA = last('agent'), cAl = last('allowance'), cS = last('start date'), cAs = last('allowance start date'), cRem = last('remaining allowance'), cA27 = last('2027 allowance'), cR27 = last('2027 remaining'); const out = {};
-  v.slice(1).forEach(r => { if (r[cA]) { const s = parseDateCell(r[cS]), as = parseDateCell(r[cAs]); out[norm(r[cA])] = { allowance: +r[cAl] || 0, start: s ? dkey(s) : null, allowanceStart: as ? dkey(as) : null, remaining: cRem >= 0 && typeof r[cRem] === 'number' && isFinite(r[cRem]) ? r[cRem] : null, allow2027: cA27 >= 0 && typeof r[cA27] === 'number' && isFinite(r[cA27]) ? r[cA27] : null, rem2027: cR27 >= 0 && typeof r[cR27] === 'number' && isFinite(r[cR27]) ? r[cR27] : null }; } }); // 'Remaining Allowance' already counts holidays and emergencies; null when the sheet shows an error such as #N/A
+  v.slice(1).forEach(r => { if (r[cA]) { const s = parseDateCell(r[cS]), as = parseDateCell(r[cAs]); out[norm(r[cA])] = { allowance: +r[cAl] || 0, start: s ? dkey(s) : null, allowanceStart: as ? dkey(as) : null, remaining: cRem >= 0 && typeof r[cRem] === 'number' && isFinite(r[cRem]) ? r[cRem] : null, allow2027: null, rem2027: null /* 2027 numbers come only from the 2027 tab */ }; } }); // 'Remaining Allowance' already counts holidays and emergencies; null when the sheet shows an error such as #N/A
   return out;
 }
 async function loadWeeks() { return cached('weeks', 300000.0, loadWeeksRaw); }
