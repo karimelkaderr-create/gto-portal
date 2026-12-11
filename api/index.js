@@ -239,10 +239,10 @@ async function addNextYearBalance(out) {
   const name = process.env.BALANCE_NEXT_SHEET || '2027'; const v = await sheetValues(URLS.tracker, name);
   const hr = v.findIndex(r => r.some(c => /^employee$/i.test(String(c).trim())) && r.some(c => /^remaining$/i.test(String(c).trim()))); if (hr < 0) return;
   const h = v[hr].map(x => String(x ?? '').trim().toLowerCase()); const ci = n => h.indexOf(n);
-  const cE = ci('employee'), cT = ci('total available') >= 0 ? ci('total available') : ci('2027 entitlement'), cR = ci('remaining'), cF = ci('can take leave from'), cEm = ci('emergency left');
+  const cE = ci('employee'), cT = ci('total available') >= 0 ? ci('total available') : ci('2027 entitlement'), cR = ci('remaining'), cF = ci('can take leave from'), cEm = ci('emergency left'), cC = ci('days carried');
   const num = x => typeof x === 'number' && isFinite(x) ? x : null;
   v.slice(hr + 1).forEach(r => { const n = norm(r[cE]); if (!n) return; const b = out[n] || (out[n] = { allowance: 0, start: null, allowanceStart: null, remaining: null });
-    b.allow2027 = num(r[cT]); b.rem2027 = num(r[cR]); const f = cF >= 0 ? parseDateCell(r[cF]) : null; b.from2027 = f ? dkey(f) : null; b.emLeft2027 = cEm >= 0 ? num(r[cEm]) : null; });
+    b.allow2027 = num(r[cT]); b.rem2027 = num(r[cR]); const f = cF >= 0 ? parseDateCell(r[cF]) : null; b.from2027 = f ? dkey(f) : null; b.emLeft2027 = cEm >= 0 ? num(r[cEm]) : null; b.carry2027 = cC >= 0 ? (num(r[cC]) ?? 0) : 0; });
 }
 async function loadBalanceRaw() {
   const v = await sheetValues(URLS.tracker, BALANCE_SHEET); const h = v[0].map(x => String(x ?? '').trim().toLowerCase()); const last = n => h.lastIndexOf(n);
@@ -375,6 +375,17 @@ async function balanceBlock(person, reqs, dates, type, excludeId) {
     if (bal) {
       if (bal.leftNext == null) return `${n}'s ${LY + 1} balance is not updated yet, so a ${LY + 1} request can't be sent.`;
       if (bal.leftNext <= 0) return `${n} has no ${LY + 1} PTO balance left, so a request can't be submitted.`;
+      { // carried-over days are used first and expire after 31 March: days from April onwards can only use the new entitlement
+        const all = await loadBalance(), b = nameKeys(person).map(k => all[k]).find(Boolean), C = (b && b.carry2027) || 0;
+        if (b && C > 0 && b.allow2027 != null) {
+          const cut = `${LY + 1}-03-31`, E = b.allow2027 - C, keys = nameKeys(person), tr = await loadTracker();
+          const appr = tr.items.filter(x => keys.includes(x.n) && x.approved && (x.type === 'Holiday' || x.type === 'Emergency') && +String(x.date).slice(0, 4) === LY + 1).map(x => x.date);
+          const pend = reqs.filter(r => r.Email === person.Email && r.ID !== excludeId && /^Pending/.test(r.Status) && ['Holiday', 'Emergency'].includes(r['Leave Type'])).flatMap(r => r.dateList).filter(d => +d.slice(0, 4) === LY + 1);
+          const mine = dates.filter(d => +d.slice(0, 4) === LY + 1), every = [...appr, ...pend, ...mine];
+          const early = every.filter(d => d <= cut).length, late = every.filter(d => d > cut).length;
+          if (mine.some(d => d > cut) && Math.max(0, early - C) + late > E) return `Not enough ${LY + 1} balance after March: ${n}'s ${plural(C, 'carried-over day')} can only be used until 31 Mar ${LY + 1}, and from April only the ${LY + 1} entitlement of ${plural(E, 'day')} is available.`;
+        }
+      }
       if (next > bal.leftNext) return `Not enough ${LY + 1} PTO balance: ${n} has ${plural(bal.leftNext, 'day')} left for ${LY + 1}${bal.pendingNext ? ` (after ${plural(bal.pendingNext, 'day')} already waiting)` : ''}, and ${plural(next, 'day')} of this request fall in ${LY + 1}.`;
     }
   }
