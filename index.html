@@ -1034,6 +1034,11 @@ const PAGES = { kb:['Updates','Team updates, promotions and products — with GT
 const creditsMode = () => { const v=String((S.settings||{}).ClientCredits??'Everyone').trim().toLowerCase(); return /^(off|no|0|disabled)/.test(v)?'Off':/lead/.test(v)?'Leads':'Everyone'; };
 const leaveYear = () => +((S.settings||{}).LeaveYear) || new Date().getFullYear();
 const nextYearOpen = () => /^(open|yes|on|true|1)$/i.test(String((S.settings||{}).Requests2027??'').trim());
+function nextYearBal(st, reqs, email){ // next year's numbers from the 2027 tab, shown once next year's requests are Open
+  const b=st&&st.b; if (!nextYearOpen() || !b || b.rem2027==null) return null; const NY=leaveYear()+1;
+  const pend=(reqs||[]).filter(r=>r.Email===email && /^Pending/.test(r.Status) && ['Holiday','Emergency'].includes(r['Leave Type'])).reduce((a,r)=>a+r.dateList.filter(d=>+d.slice(0,4)===NY).length,0);
+  const C=b.carry2027||0; return { NY, total:b.allow2027, carry:C, ent:b.allow2027!=null?b.allow2027-C:null, rem:b.rem2027-pend, pend, from:b.from2027 };
+}
 const testMode = () => /^(on|yes|true|1)$/i.test(String((S.settings||{}).TestMode??'').trim());
 const creditsOn = u => { const m=creditsMode(); return m==='Everyone' || (m==='Leads' && ['Team Leader','Duty Manager','General Manager','HR'].includes(u.role)); };
 const canNotes = u => yes((u.row||{})['Leave & swap notifications']);
@@ -1528,7 +1533,7 @@ async function approvalQueue(){
 
 async function viewLeave(){
   const v=$('#view'); const u=S.me;
-  const st = await leaveStats(u.row); const lim=S.settings.EmergencyLimit;
+  const st = await leaveStats(u.row); const lim=S.settings.EmergencyLimit; try { S._reqRows=(await S.D.requests()).rows; } catch(e){ S._reqRows=[]; }
   const alerts = isMgr(u) ? await emergencyAlerts() : [];
   const myReqs = (await S.D.requests(true)).rows.filter(r=>r.Email===u.email || r['Submitted By']===u.email).reverse();
   v.innerHTML = `
@@ -1540,6 +1545,12 @@ async function viewLeave(){
       <div class="m"><h3>Remaining</h3><div class="stat" style="color:${st.remaining<0?'var(--bad)':'inherit'}">${st.remaining??'—'}</div><p>${st.pendingDays?`${st.pendingDays} more waiting for approval`:'nothing pending'}</p></div>
       <div class="m ${st.emerg>lim?'alert-m':''}"><h3>Emergency used</h3><div class="stat" style="color:${st.emerg>lim?'var(--bad)':st.emerg>=lim?'var(--warn)':'inherit'}">${st.emerg}<small> of ${lim}</small></div><p>${st.emerg>lim?'over the limit':st.emerg>=lim?'limit reached':`${lim-st.emerg} left before an alert`}</p></div>
     </div>
+    ${(()=>{ const n=nextYearBal(st, S._reqRows, u.email); if (!n) return ''; const g='border-color:rgba(227,185,90,.55);background:linear-gradient(180deg,rgba(227,185,90,.10),transparent),var(--glass)';
+      return `<div class="metrics" style="margin-top:12px">
+      <div class="m" style="${g}"><h3>${n.NY} total</h3><div class="stat" style="color:var(--gold)">${n.total??'—'}</div><p>${n.from?'from '+fmtDate(n.from)+' '+n.NY:'next leave year'}</p></div>
+      ${n.carry?`<div class="m" style="${g}"><h3>Carried over</h3><div class="stat" style="color:var(--warn)">${n.carry}</div><p>use by 31 Mar ${n.NY}, then they expire</p></div>`:''}
+      <div class="m" style="${g}"><h3>${n.NY} entitlement</h3><div class="stat">${n.ent??'—'}</div><p>new days for ${n.NY}</p></div>
+      <div class="m" style="${g}"><h3>${n.NY} remaining</h3><div class="stat" style="color:var(--gold)">${+n.rem.toFixed(1)}</div><p>${n.pend?n.pend+' waiting for approval':'nothing pending'}</p></div></div>`; })()}
     <div class="grid g2 sec">
       <div class="card"><h2>Request leave</h2><div id="reqform"></div></div>
       <div class="card"><h2>My requests</h2><div id="myreqs"></div></div>
@@ -2516,7 +2527,7 @@ async function aiSend(item){
 
 async function viewHome(){
   const myRender = S.renderId; const v=$('#view'); const u=S.me; const lim=S.settings.EmergencyLimit;
-  const [st, queue, sq] = await Promise.all([leaveStats(u.row), approvalQueue(), swapQueue()]);
+  const [st, queue, sq] = await Promise.all([leaveStats(u.row), approvalQueue(), swapQueue()]); try { S._reqRows=(await S.D.requests()).rows; } catch(e){ S._reqRows=[]; }
   const alerts = isMgr(u)? await emergencyAlerts():[];
   const myPending = (await S.D.requests()).rows.filter(r=>r.Email===u.email&&/^Pending/.test(r.Status)).length;
   const mon = mondayOf(new Date()); const days=[0,1,2,3,4,5,6].map(i=>addDays(mon,i));
@@ -2581,7 +2592,7 @@ async function viewHome(){
     <div id="board"></div>
     ${snap}
     <div class="metrics sec">
-      <div class="m go" data-go="leave"><h3>Leave remaining</h3><div class="stat">${st.remaining??'—'}<small> days</small></div><p>${st.pendingDays?`${st.pendingDays} days waiting for approval`:`of ${st.allowance??'—'} this year`}</p></div>
+      <div class="m go" data-go="leave"><h3>Leave remaining</h3><div class="stat">${st.remaining??'—'}<small> days</small></div><p>${st.pendingDays?`${st.pendingDays} days waiting for approval`:`of ${st.allowance??'—'} this year`}</p>${(()=>{ const n=nextYearBal(st, S._reqRows, (S.me||{}).email); return n?`<p style="color:var(--gold);margin-top:4px">${n.NY}: <b>${+n.rem.toFixed(1)}</b> days${n.carry?` (${n.carry} carried, use by 31 Mar)`:''}</p>`:''; })()}</div>
       <div class="m go ${st.emerg>lim?'alert-m':''}" data-go="leave"><h3>Emergency used</h3><div class="stat">${st.emerg}<small> of ${lim}</small></div><p>${st.emerg>lim?'over the limit':`${Math.max(0,lim-st.emerg)} left`}</p></div>
       ${isMgr(u)
         ? `<div class="m go" data-go="${hasAppr(u)?'appr':'leave'}"><h3>Waiting for you</h3><div class="stat" style="${queue.length+sq.length?'color:var(--warn)':''}">${queue.length+sq.length}</div><p>${queue.length||sq.length?[queue.length?queue.length+' leave':'',sq.length?sq.length+' swap':''].filter(Boolean).join(' and ')+' to approve':'nothing to approve'}</p></div>`
