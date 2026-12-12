@@ -1041,6 +1041,7 @@ function nextYearBal(st, reqs, email){ // next year's numbers from the 2027 tab,
 }
 const CANCEL_ALL_DATES = true; // for now any approved day can be cancelled (old requests); set to false later for future days only
 const cancelFrom = () => CANCEL_ALL_DATES ? '' : dkey(new Date());
+const leavePaused = () => /^(off|closed|no|paused)$/i.test(String((S.settings||{}).LeaveRequests??'').trim());
 const testMode = () => /^(on|yes|true|1)$/i.test(String((S.settings||{}).TestMode??'').trim());
 const creditsOn = u => { const m=creditsMode(); return m==='Everyone' || (m==='Leads' && ['Team Leader','Duty Manager','General Manager','HR'].includes(u.role)); };
 const canNotes = u => yes((u.row||{})['Leave & swap notifications']);
@@ -1573,6 +1574,7 @@ async function paintMyReqs(list){
   document.querySelectorAll('[data-cancel]').forEach(b=>b.onclick=async()=>{ b.disabled=true; await S.D.updateRequest(b.dataset.cancel,{Status:'Cancelled'}); toast('Request cancelled'); render(); });
 }
 async function reqForm(){
+  if (leavePaused()){ $('#reqform').innerHTML='<div class="alert warn"><b>Leave requests are paused on the portal for now.</b> Please use the Leaves Tracker sheet as before.</div>'; return; }
   const u=S.me; const acc=(await S.D.access()).rows.filter(r=>ROLES.includes(String(r['Portal Role']).trim()) && !/^no$/i.test(String(r.Active||'').trim()));
   const types = (canRaiseForOthers(u) ? LEAVE_TYPES_ALL : ['Holiday','Emergency']).concat(['Cancellation']);
   $('#reqform').innerHTML = `
@@ -1696,7 +1698,7 @@ async function paintQueue(queue, sel='#queue'){
       <div class="kv"><span><small>Role</small>${esc(r['Tracker Role']||p['Tracker Role']||p['Portal Role']||'—')}</span><span><small>Queue</small>${esc(qInfo||'—')}</span><span><small>Team leader</small>${esc(tlName||'—')}</span><span><small>Days</small>${r.dateList.length}</span></div>
       <div style="margin:8px 0">${r.dateList.map(d=>{ const others=(sm[d]||[]).filter(x=>x.status==='Approved' && x.role===r['Tracker Role'] && norm(x.name)!==norm(r.Name)); return `<button type="button" class="chip offchip ${others.length>=3?'warn':''}" data-off="${esc(d)}" data-rid="${esc(r.ID)}" style="cursor:pointer;font:inherit" title="Click to see who is off">${fmtDate(d)}: <b>${others.length}</b> already off ▾</button>`; }).join('')}</div><div class="offlist" id="ol_${esc(r.ID)}"></div>
       ${r.Exception==='Yes'?`<div class="alert warn" style="margin:8px 0"><b>Exception request.</b> ${esc(r['Exception Note']||'Team is over its holiday capacity on these days.')}</div>`:''}${lastApprovedLine(st,r)}<div class="muted">PTO balance: ${ptoLeft==null?'—':+ptoLeft.toFixed(1)} days left (approved leave only) · Emergency used ${st.emerg}/${lim}${r.Reason?` · Reason: ${esc(r.Reason)}`:''}${r['Stage 1 By']?` · Manager approved: ${esc(nm(r['Stage 1 By']))}`:''}</div>
-      <div class="row" style="margin-top:10px"><input class="i" style="flex:1;min-width:160px" placeholder="Note (optional)" id="n_${r.ID}"><button class="btn primary" data-ap="${r.ID}">Approve</button><button class="btn danger" data-rj="${r.ID}">Reject</button></div></div>`);
+      ${leavePaused()?'<div class="alert warn" style="margin-top:10px">Leave requests are paused on the portal, so this request can\'t be approved or rejected right now.</div>':`<div class="row" style="margin-top:10px"><input class="i" style="flex:1;min-width:160px" placeholder="Note (optional)" id="n_${r.ID}"><button class="btn primary" data-ap="${r.ID}">Approve</button><button class="btn danger" data-rj="${r.ID}">Reject</button></div>`}</div>`);
   }
   $(sel).innerHTML = parts.join('');
   document.querySelectorAll('.offchip').forEach(b=>b.onclick=()=>{
@@ -2282,7 +2284,7 @@ function noteCard(n, fresh){
     <div style="margin-top:6px;font-size:14px">${detail}</div>
     <div class="muted" style="margin-top:6px;font-size:13px">Requested by ${esc(n.by||'')} · ${n.status==='Rejected'?'Rejected':'Approved'} by ${esc(n.approvedBy||'')}${n.at?' · '+esc(noteAt(n.at)):''}</div>
     ${n.status==='Cancelled'||n.status==='Rejected'?`<div class="muted" style="margin-top:4px;font-size:13px">${esc(n.note||'Cancelled')}</div>`:''}
-    ${isL&&n.ref&&(n.status==='Approved'||n.status==='Rejected')?`<div style="margin-top:10px"><button class="btn sm" data-ulv="${esc(n.ref)}">↩ Undo (send back for review)</button></div><div class="swc-box" id="ulv_${esc(n.ref)}"></div>`:''}
+    ${isL&&n.ref&&!leavePaused()&&(n.status==='Approved'||n.status==='Rejected')?`<div style="margin-top:10px"><button class="btn sm" data-ulv="${esc(n.ref)}">↩ Undo (send back for review)</button></div><div class="swc-box" id="ulv_${esc(n.ref)}"></div>`:''}
     ${!isL&&n.status==='Approved'&&n.ref?`<div style="margin-top:10px"><button class="btn sm danger" data-swc="${esc(n.ref)}">Cancel swap</button></div><div class="swc-box" id="swc_${esc(n.ref)}"></div>`:''}</div>`;
 }
 
@@ -2651,6 +2653,7 @@ async function viewAdmin(){
   const tm=testMode();
   v.innerHTML = `<div class="card sec" style="margin-top:0"><h2>Portal controls</h2>
     <div class="row" style="gap:14px;align-items:center;margin:8px 0"><div style="flex:1;min-width:220px"><b>Client credits</b><div class="muted" style="font-size:13px">Who can open the Client credits tab. Changes reach people within about a minute.</div></div><select id="ctl-cr" class="i" style="width:auto"><option value="Everyone">On for everyone</option><option value="Leads">Leads and above only</option><option value="Off">Off for everyone</option></select></div>
+    <div class="row" style="gap:14px;align-items:center;margin:14px 0 0;padding-top:14px;border-top:1px solid var(--line,#2a2e36)"><div style="flex:1;min-width:220px"><b>Leave requests on the portal</b><div class="muted" style="font-size:13px">Off pauses everything about leave on the portal: nobody can send a request (also on behalf), and pending requests can't be approved, rejected or undone. People are told to use the Leaves Tracker sheet as before.</div></div><select id="ctl-lr" class="i" style="width:auto"><option value="On">On</option><option value="Off">Off</option></select></div>
     <div class="row" style="gap:14px;align-items:center;margin:14px 0 0;padding-top:14px;border-top:1px solid var(--line,#2a2e36)"><div style="flex:1;min-width:220px"><b>Next year's leave requests</b><div class="muted" style="font-size:13px">Closed until the next year's balances are in the Balance sheet ("2027 Allowance" and "2027 Remaining" columns). Open lets people request days in that year, deducted from that year's balance.</div></div><select id="ctl-ny" class="i" style="width:auto"><option value="Closed">Closed</option><option value="Open">Open</option></select><button class="btn sm" id="ctl-nyclose" title="Reject pending requests that include next-year days while it is closed">Send back pending next-year requests</button></div>
     <div class="row" style="gap:14px;align-items:center;margin:14px 0 0;padding-top:14px;border-top:1px solid var(--line,#2a2e36)"><div style="flex:1;min-width:220px"><b>Testing phase</b> ${tm?'<span class="chip warn">Test mode is ON</span>':'<span class="chip ok">Live</span>'}<div class="muted" style="font-size:13px">${tm?'Nothing is written to the Leaves Tracker or the rota. Going live clears every leave request, swap, attendance record, dispute, update, assistant question and client lookup created since test mode started, so the portal matches your sheets again.':'Turn on test mode while the team tries the portal. Approved leave is not written to the Leaves Tracker, and the test data can be cleared in one go.'}</div></div>${tm?'<button class="btn primary" id="ctl-live">Go live (reset)</button>':'<button class="btn" id="ctl-test">Start test mode</button>'}</div>${viewAsRow(t)}</div>
     <div class="card sec" id="syncbox"><h2>Backup sync</h2><p class="muted" style="margin:0">Checking…</p></div>
@@ -2669,6 +2672,8 @@ async function viewAdmin(){
   $('#viewas').onchange=e=>{ if (e.target.value) setViewAs(e.target.value); };
   const cr=$('#ctl-cr'); cr.value=creditsMode();
   cr.onchange=async()=>{ try{ await S.D.call('POST','setting',{key:'ClientCredits',value:cr.value}); S.settings.ClientCredits=cr.value; toast('Client credits updated'); }catch(e){ alertBox(e); cr.value=creditsMode(); } };
+  const lr=$('#ctl-lr'); lr.value=leavePaused()?'Off':'On';
+  lr.onchange=async()=>{ if (lr.value==='Off' && !confirm('Pause leave requests on the portal for everyone?')) { lr.value='On'; return; } try{ await S.D.call('POST','setting',{key:'LeaveRequests',value:lr.value}); S.settings.LeaveRequests=lr.value; toast('Leave requests '+(lr.value==='On'?'on':'paused')); }catch(e){ alertBox(e); lr.value=leavePaused()?'Off':'On'; } };
   const ny=$('#ctl-ny'); ny.value=nextYearOpen()?'Open':'Closed';
   ny.onchange=async()=>{ try{ await S.D.call('POST','setting',{key:'Requests2027',value:ny.value}); S.settings.Requests2027=ny.value; toast((leaveYear()+1)+' requests '+ny.value.toLowerCase()); }catch(e){ alertBox(e); ny.value=nextYearOpen()?'Open':'Closed'; } };
   $('#ctl-nyclose').onclick=async()=>{ try{ const d=await S.D.call('POST','closenext',{dry:true}); if (!d.count) return toast('No pending next-year requests'); if (!confirm(d.count+' pending request(s) include '+(leaveYear()+1)+' days. Reject them with the note "'+(leaveYear()+1)+' requests aren\'t open yet. Please resubmit once they open."?\n\n'+d.items.join('\n'))) return; const r=await S.D.call('POST','closenext',{dry:false}); toast(r.count+' request(s) sent back'); }catch(e){ alertBox(e); } };

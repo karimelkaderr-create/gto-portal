@@ -416,7 +416,10 @@ async function capacityFull(person, dates, reqs) {
 // a Duty Manager or Team Leader raising a request for someone else counts as the manager approval, so it goes straight to the General Manager
 const dmRaised = (u, target) => ['Duty Manager', 'Team Leader'].includes(u.role) && target !== u.email;
 const dmStage = (u, target) => dmRaised(u, target) ? { 'Stage 1 By': u.email, 'Stage 1 At': new Date().toISOString(), 'Stage 1 Note': `Raised by ${u.role === 'Team Leader' ? 'a Team Leader' : 'a Duty Manager'}` } : {};
+const leavePaused = st => /^(off|closed|no|paused)$/i.test(String(st.LeaveRequests ?? '').trim());
+const LEAVE_PAUSED_MSG = 'Leave requests are paused on the portal for now. Please use the Leaves Tracker sheet as before.';
 async function doRequest(u, acc, b) {
+  if (leavePaused(await loadSettings())) bad(LEAVE_PAUSED_MSG);
   const target = normEmail(b.email || u.email); const person = acc.rows.find(r => r.Email === target); if (!person) bad('Person not found.');
   if (target !== u.email && !canRaiseForOthers(u)) deny('You can only request leave for yourself.');
   const type = String(b.type || ''); const allowed = canRaiseForOthers(u) ? ['Holiday', 'Emergency', 'UPL', 'Sick', 'Cancellation'] : ['Holiday', 'Emergency', 'Cancellation'];
@@ -495,6 +498,7 @@ async function trackerMark(t, r, acc, status) { // Rejected / Cancelled go to th
   catch (e) { await syncLog('request', r.ID, `${status}: ${r.Name}, ${r['Leave Type']}`, 'Failed', e.message, ''); }
 }
 async function doDecide(u, acc, b) {
+  if (leavePaused(await loadSettings())) bad('Leave requests are paused on the portal, so pending requests cannot be approved or rejected right now.');
   const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Request not found.');
   if (r.Email === u.email) deny("You can't approve your own request.");
   const ok = !!b.ok, note = String(b.note || '').slice(0, 300), now = new Date().toISOString();
@@ -655,6 +659,7 @@ async function doRotaDiag(u, acc, b) { // admin only: finds out why a rota write
   return out;
 }
 async function doUndoLeave(u, acc, b) {
+  if (leavePaused(await loadSettings())) bad('Leave requests are paused on the portal right now.');
   if (!(u.admin || yes(u.row['Leave & swap notifications']))) deny('Only people who see Scheduling Updates can undo a decision.');
   const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Request not found.');
   if (!['Approved', 'Rejected'].includes(r.Status)) bad('Only an approved or rejected request can be sent back.');
@@ -1567,6 +1572,7 @@ async function putSetting(key, value) {
 async function doSetting(u, b) {
   if (!u.admin) deny();
   if (b.key === 'ClientCredits') { if (!['Off', 'Leads', 'Everyone'].includes(b.value)) bad('Choose Off, Leads or Everyone.'); await putSetting('ClientCredits', b.value); }
+  else if (b.key === 'LeaveRequests') { if (!['On', 'Off'].includes(b.value)) bad('Choose On or Off.'); await putSetting('LeaveRequests', b.value); }
   else if (b.key === 'Requests2027') { if (!['Open', 'Closed'].includes(b.value)) bad('Choose Open or Closed.'); await putSetting('Requests2027', b.value); }
   else if (b.key === 'TestMode') { if (b.value !== 'On') bad('Test mode is turned off with "Go live".'); await putSetting('TestStartedAt', new Date().toISOString()); await putSetting('TestMode', 'On'); }
   else bad('Unknown setting.');
