@@ -353,7 +353,7 @@ async function ptoLeft(person, reqs, excludeId) {
   const sheetLeft = b.remaining; // the Balance sheet's own remaining (after holidays and emergencies); used when it has a number
   const pend = reqs.filter(r => r.Email === person.Email && r.ID !== excludeId && /^Pending/.test(r.Status) && ['Holiday', 'Emergency'].includes(r['Leave Type']));
   const pendingNext = pend.reduce((a, r) => a + r.dateList.filter(d => +d.slice(0, 4) > LY).length, 0), pending = pend.reduce((a, r) => a + r.dateList.filter(d => +d.slice(0, 4) <= LY).length, 0);
-  return { allowance: b.allowance, used, pending, pendingNext, left: (sheetLeft != null ? sheetLeft : b.allowance - used) - pending, leftNext: b.rem2027 != null ? b.rem2027 - pendingNext : null };
+  return { allowance: b.allowance, used, pending, pendingNext, left: (sheetLeft != null ? sheetLeft : b.allowance - used), leftNext: b.rem2027 != null ? b.rem2027 : null }; // only approved days count; pending requests are not deducted
 }
 // Leave is deducted from the balance of the year its days fall in. Next year's requests stay closed until the Requests2027 setting is Open and the sheet has the new year's balance.
 const openNextYear = st => /^(open|yes|on|true|1)$/i.test(String(st.Requests2027 ?? '').trim());
@@ -381,17 +381,17 @@ async function balanceBlock(person, reqs, dates, type, excludeId) {
           const cut = `${LY + 1}-03-31`, E = b.allow2027 - C, keys = nameKeys(person), tr = await loadTracker();
           const appr = tr.items.filter(x => keys.includes(x.n) && x.approved && (x.type === 'Holiday' || x.type === 'Emergency') && +String(x.date).slice(0, 4) === LY + 1).map(x => x.date);
           const pend = reqs.filter(r => r.Email === person.Email && r.ID !== excludeId && /^Pending/.test(r.Status) && ['Holiday', 'Emergency'].includes(r['Leave Type'])).flatMap(r => r.dateList).filter(d => +d.slice(0, 4) === LY + 1);
-          const mine = dates.filter(d => +d.slice(0, 4) === LY + 1), every = [...appr, ...pend, ...mine];
+          const mine = dates.filter(d => +d.slice(0, 4) === LY + 1), every = [...appr, ...mine]; void pend;
           const early = every.filter(d => d <= cut).length, late = every.filter(d => d > cut).length;
           if (mine.some(d => d > cut) && Math.max(0, early - C) + late > E) return `Not enough ${LY + 1} balance after March: ${n}'s ${plural(C, 'carried-over day')} can only be used until 31 Mar ${LY + 1}, and from April only the ${LY + 1} entitlement of ${plural(E, 'day')} is available.`;
         }
       }
-      if (next > bal.leftNext) return `Not enough ${LY + 1} PTO balance: ${n} has ${plural(bal.leftNext, 'day')} left for ${LY + 1}${bal.pendingNext ? ` (after ${plural(bal.pendingNext, 'day')} already waiting)` : ''}, and ${plural(next, 'day')} of this request fall in ${LY + 1}.`;
+      if (next > bal.leftNext) return `Not enough ${LY + 1} PTO balance: ${n} has ${plural(bal.leftNext, 'day')} left for ${LY + 1}, and ${plural(next, 'day')} of this request fall in ${LY + 1}.`;
     }
   }
   if (cur && bal) {
     if (bal.left <= 0) return `${n} has no PTO balance left for ${LY}, so a request can't be submitted.`;
-    if (cur > bal.left) return `Not enough ${LY} PTO balance: ${n} has ${plural(bal.left, 'day')} left for ${LY}${bal.pending ? ` (after ${plural(bal.pending, 'day')} already waiting for approval)` : ''}, and ${plural(cur, 'day')} of this request fall in ${LY}.`;
+    if (cur > bal.left) return `Not enough ${LY} PTO balance: ${n} has ${plural(bal.left, 'day')} left for ${LY}, and ${plural(cur, 'day')} of this request fall in ${LY}.`;
   }
   return null;
 }

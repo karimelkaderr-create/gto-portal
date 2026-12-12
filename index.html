@@ -1037,7 +1037,7 @@ const nextYearOpen = () => /^(open|yes|on|true|1)$/i.test(String((S.settings||{}
 function nextYearBal(st, reqs, email){ // next year's numbers from the 2027 tab, shown once next year's requests are Open
   const b=st&&st.b; if (!nextYearOpen() || !b || b.rem2027==null) return null; const NY=leaveYear()+1;
   const pend=(reqs||[]).filter(r=>r.Email===email && /^Pending/.test(r.Status) && ['Holiday','Emergency'].includes(r['Leave Type'])).reduce((a,r)=>a+r.dateList.filter(d=>+d.slice(0,4)===NY).length,0);
-  const C=b.carry2027||0; return { NY, total:b.allow2027, carry:C, ent:b.allow2027!=null?b.allow2027-C:null, rem:b.rem2027-pend, pend, from:b.from2027 };
+  const C=b.carry2027||0; return { NY, total:b.allow2027, carry:C, ent:b.allow2027!=null?b.allow2027-C:null, rem:b.rem2027, pend, from:b.from2027 };
 }
 const CANCEL_ALL_DATES = true; // for now any approved day can be cancelled (old requests); set to false later for future days only
 const cancelFrom = () => CANCEL_ALL_DATES ? '' : dkey(new Date());
@@ -1630,19 +1630,19 @@ async function reqForm(){
     if (['Holiday','Emergency'].includes(type) && sel.length){
       const cur=sel.filter(d=>+d.slice(0,4)<=LY).length, nxt=sel.filter(d=>+d.slice(0,4)===LY+1).length, far=sel.filter(d=>+d.slice(0,4)>LY+1).length;
       const pendNext = (await S.D.requests()).rows.filter(r=>r.Email===target.Email && /^Pending/.test(r.Status) && ['Holiday','Emergency'].includes(r['Leave Type'])).reduce((a,r)=>a+r.dateList.filter(d=>+d.slice(0,4)>LY).length,0);
-      const ptoLeft = st.remaining==null ? null : st.remaining - (st.ptoPending - pendNext);
+      const ptoLeft = st.remaining; // only approved days count
       if (far){ over=true; msgs.push(['bad',`Requests for ${LY+2} and later are not open yet.`]); }
       if (nxt){
         if (!nextYearOpen()){ over=true; msgs.push(['bad',`${LY+1} requests are not open yet. They will open soon, once the ${LY+1} balances are updated.`]); }
         else if (st.remNext==null){ over=true; msgs.push(['bad',`${nm}'s ${LY+1} balance is not updated yet, so a ${LY+1} request can't be sent.`]); }
-        else { const l=st.remNext-pendNext; if (l<=0){ over=true; msgs.push(['bad',`${nm} has no ${LY+1} PTO balance left, so a request can't be submitted.`]); } else if (nxt>l){ over=true; msgs.push(['bad',`Not enough ${LY+1} PTO balance: <b>${+l.toFixed(1)}</b> left, and ${nxt} of these days fall in ${LY+1}.`]); } else { const C=(st.b&&st.b.carry2027)||0; if (C>0 && st.b.allow2027!=null){ const cut=`${LY+1}-03-31`, E=st.b.allow2027-C; const appr=st.mine.filter(x=>x.approved&&(x.type==='Holiday'||x.type==='Emergency')&&+String(x.date).slice(0,4)===LY+1).map(x=>x.date); const pendD=(await S.D.requests()).rows.filter(r=>r.Email===target.Email&&/^Pending/.test(r.Status)&&['Holiday','Emergency'].includes(r['Leave Type'])).flatMap(r=>r.dateList).filter(d=>+d.slice(0,4)===LY+1); const mine=sel.filter(d=>+d.slice(0,4)===LY+1); const every=[...appr,...pendD,...mine]; const early=every.filter(d=>d<=cut).length, late=every.filter(d=>d>cut).length;
+        else { const l=st.remNext; if (l<=0){ over=true; msgs.push(['bad',`${nm} has no ${LY+1} PTO balance left, so a request can't be submitted.`]); } else if (nxt>l){ over=true; msgs.push(['bad',`Not enough ${LY+1} PTO balance: <b>${+l.toFixed(1)}</b> left, and ${nxt} of these days fall in ${LY+1}.`]); } else { const C=(st.b&&st.b.carry2027)||0; if (C>0 && st.b.allow2027!=null){ const cut=`${LY+1}-03-31`, E=st.b.allow2027-C; const appr=st.mine.filter(x=>x.approved&&(x.type==='Holiday'||x.type==='Emergency')&&+String(x.date).slice(0,4)===LY+1).map(x=>x.date); const pendD=(await S.D.requests()).rows.filter(r=>r.Email===target.Email&&/^Pending/.test(r.Status)&&['Holiday','Emergency'].includes(r['Leave Type'])).flatMap(r=>r.dateList).filter(d=>+d.slice(0,4)===LY+1); const mine=sel.filter(d=>+d.slice(0,4)===LY+1); const every=[...appr,...mine]; void pendD; const early=every.filter(d=>d<=cut).length, late=every.filter(d=>d>cut).length;
           if (mine.some(d=>d>cut) && Math.max(0,early-C)+late>E){ over=true; msgs.push(['bad',`Not enough ${LY+1} balance after March: the <b>${C}</b> carried-over ${C===1?'day':'days'} can only be used until <b>31 Mar ${LY+1}</b>, and from April only the ${LY+1} entitlement of ${E} days is available.`]); }
           else msgs.push(['info',`${nxt} ${nxt===1?'day':'days'} will be deducted from the <b>${LY+1}</b> balance (${+l.toFixed(1)} left: <b>${C}</b> carried over, use by 31 Mar ${LY+1} · ${E} from ${LY+1}). Carried days are used first.`]); }
           else msgs.push(['info',`${nxt} ${nxt===1?'day':'days'} will be deducted from the <b>${LY+1}</b> balance (${+l.toFixed(1)} left).`]); } }
       }
       if (cur && ptoLeft!=null){
         if (ptoLeft<=0){ over=true; msgs.push(['bad',`${nm} has no PTO balance left for ${LY}, so a request can't be submitted. Nobody can submit one on their behalf either.`]); }
-        else if (cur>ptoLeft){ over=true; msgs.push(['bad',`Not enough ${LY} PTO balance: <b>${Math.max(0,+ptoLeft.toFixed(1))}</b> ${ptoLeft===1?'day':'days'} left${st.ptoPending-pendNext?` (${st.ptoPending-pendNext} already waiting for approval)`:''}, and ${cur} of these days fall in ${LY}. Pick fewer days.`]); }
+        else if (cur>ptoLeft){ over=true; msgs.push(['bad',`Not enough ${LY} PTO balance: <b>${Math.max(0,+ptoLeft.toFixed(1))}</b> ${ptoLeft===1?'day':'days'} left, and ${cur} of these days fall in ${LY}. Pick fewer days.`]); }
         else msgs.push(['info',`${cur} ${cur===1?'day':'days'} will be deducted from the <b>${LY}</b> balance (${+ptoLeft.toFixed(1)} left).`]);
       }
     }
@@ -1689,13 +1689,13 @@ async function paintQueue(queue, sel='#queue'){
     const st = await leaveStats(p);
     const em = r['Leave Type']==='Emergency' && st.emerg + r.dateList.length > lim;
     const qInfo = await queueOf(p, r.dateList); const tlName = p._tl || nm(p['Manager Email']) || p['Team Leader'] || '';
-    const ptoLeft = st.remaining==null ? null : st.remaining - (st.ptoPending - (['Holiday','Emergency'].includes(r['Leave Type'])?r.dateList.length:0));
+    const ptoLeft = st.remaining; // only approved days count
     const over = r['Leave Type']==='Holiday' && ptoLeft!=null && r.dateList.length > ptoLeft;
     parts.push(`<div class="req ${em?'flag':''}">
       <div class="row"><b>${esc(r.Name)}</b><span class="chip ${r['Leave Type']==='Emergency'?'warn':'info'}">${esc(LEAVE_LABEL[r['Leave Type']]||r['Leave Type'])}</span>${statusChip(r.Status)}${em?`<span class="chip bad">Emergency ${st.emerg}+${r.dateList.length} &gt; ${lim}</span>`:''}${over?`<span class="chip bad">Over PTO balance</span>`:''}${r.Exception==='Yes'?`<span class="chip bad">Exception · pre-approved</span>`:''}<span class="spacer"></span><div style="text-align:right"><div class="muted">by ${esc(nm(r['Submitted By']))}</div>${sentLine(r)}</div></div>
       <div class="kv"><span><small>Role</small>${esc(r['Tracker Role']||p['Tracker Role']||p['Portal Role']||'—')}</span><span><small>Queue</small>${esc(qInfo||'—')}</span><span><small>Team leader</small>${esc(tlName||'—')}</span><span><small>Days</small>${r.dateList.length}</span></div>
       <div style="margin:8px 0">${r.dateList.map(d=>{ const others=(sm[d]||[]).filter(x=>x.status==='Approved' && x.role===r['Tracker Role'] && norm(x.name)!==norm(r.Name)); return `<button type="button" class="chip offchip ${others.length>=3?'warn':''}" data-off="${esc(d)}" data-rid="${esc(r.ID)}" style="cursor:pointer;font:inherit" title="Click to see who is off">${fmtDate(d)}: <b>${others.length}</b> already off ▾</button>`; }).join('')}</div><div class="offlist" id="ol_${esc(r.ID)}"></div>
-      ${r.Exception==='Yes'?`<div class="alert warn" style="margin:8px 0"><b>Exception request.</b> ${esc(r['Exception Note']||'Team is over its holiday capacity on these days.')}</div>`:''}${lastApprovedLine(st,r)}<div class="muted">PTO balance: ${ptoLeft==null?'—':+ptoLeft.toFixed(1)} days left before this request · Emergency used ${st.emerg}/${lim}${r.Reason?` · Reason: ${esc(r.Reason)}`:''}${r['Stage 1 By']?` · Manager approved: ${esc(nm(r['Stage 1 By']))}`:''}</div>
+      ${r.Exception==='Yes'?`<div class="alert warn" style="margin:8px 0"><b>Exception request.</b> ${esc(r['Exception Note']||'Team is over its holiday capacity on these days.')}</div>`:''}${lastApprovedLine(st,r)}<div class="muted">PTO balance: ${ptoLeft==null?'—':+ptoLeft.toFixed(1)} days left (approved leave only) · Emergency used ${st.emerg}/${lim}${r.Reason?` · Reason: ${esc(r.Reason)}`:''}${r['Stage 1 By']?` · Manager approved: ${esc(nm(r['Stage 1 By']))}`:''}</div>
       <div class="row" style="margin-top:10px"><input class="i" style="flex:1;min-width:160px" placeholder="Note (optional)" id="n_${r.ID}"><button class="btn primary" data-ap="${r.ID}">Approve</button><button class="btn danger" data-rj="${r.ID}">Reject</button></div></div>`);
   }
   $(sel).innerHTML = parts.join('');
