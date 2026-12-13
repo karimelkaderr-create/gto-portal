@@ -497,8 +497,7 @@ async function trackerMark(t, r, acc, status) { // Rejected / Cancelled go to th
   try { await writeTracker(t, r, acc, status); await syncLog('request', r.ID, `${status}: ${r.Name}, ${r['Leave Type']}`, 'Ok', 'Written to the Leaves Tracker', ''); }
   catch (e) { await syncLog('request', r.ID, `${status}: ${r.Name}, ${r['Leave Type']}`, 'Failed', e.message, ''); }
 }
-async function doDecide(u, acc, b) {
-  if (leavePaused(await loadSettings())) bad('Leave requests are paused on the portal, so pending requests cannot be approved or rejected right now.');
+async function doDecide(u, acc, b) { // pending requests can still be decided while leave requests are paused
   const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r) bad('Request not found.');
   if (r.Email === u.email) deny("You can't approve your own request.");
   const ok = !!b.ok, note = String(b.note || '').slice(0, 300), now = new Date().toISOString();
