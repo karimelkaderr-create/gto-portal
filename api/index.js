@@ -1648,6 +1648,15 @@ export default async function handler(req, res) {
       case 'closenext': out = await doCloseNext(u, acc, b); break;
       case 'rotadiag': out = await doRotaDiag(u, acc, b); break;
       case 'syncaudit': out = await doSyncAudit(u, acc, b); break;
+      case 'rotatest': { // admin: for this week and the next two, check tab protection and write a cell's own value back (changes nothing)
+        if (!u.admin) deny('Admins only.'); out = { weeks: [] }; const cache = new Map(); const seen = new Set();
+        for (let i = 0; i < 21; i += 7) { const d = dkey(new Date(Date.now() + i * 864e5)); const w = await rotaTabFor(d).catch(() => null); if (!w || seen.has(w.name)) continue; seen.add(w.name);
+          const item = { tab: w.name, date: d };
+          try { item.protected = (await g('GET', `${await wsOf(URLS.rota, w.name)}/protection`)).protected; } catch (e) { item.protected = 'ERROR ' + e.message; }
+          try { const l = await rotaLocate(u.row, d, cache); const v = await readCell(URLS.rota, l.sheet, l.r, l.c); item.cell = cellAddr(l.r, l.c) + ' = ' + v; await g('PATCH', `${await wsOf(URLS.rota, l.sheet)}/range(address='${cellAddr(l.r, l.c)}')`, { values: [[v]] }); item.write = 'OK'; }
+          catch (e) { item.write = 'FAILED: ' + e.message; }
+          out.weeks.push(item); }
+        break; }
       case 'reroute': { // admin: apply the "raised by a Duty Manager / Team Leader goes straight to the GM" rule to a request sent before it existed
         if (!u.admin) deny('Admins only.'); const t = await loadRequestsRaw(); const r = t.rows.find(x => x.ID === b.id); if (!r || r.Status !== 'Pending Manager') bad('Request not found or not waiting for a manager.');
         const by = acc.rows.find(x => x.Email === r['Submitted By']); if (!by || !['Duty Manager', 'Team Leader'].includes(by['Portal Role']) || r['Submitted By'] === r.Email) bad('Only requests a Duty Manager or Team Leader raised for someone else can be moved.');
