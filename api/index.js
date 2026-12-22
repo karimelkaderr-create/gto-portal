@@ -783,8 +783,16 @@ async function writeCellViaFlow(sheet, a, v, mark) {
 async function writeCell(url, sheet, r, c, v, mark) {
   if (process.env.ROTA_FLOW_URL && url === URLS.rota) return writeCellViaFlow(sheet, cellAddr(r, c), v, mark);
   const w = await wsOf(url, sheet), a = cellAddr(r, c);
-  await g('PATCH', `${w}/range(address='${a}')`, { values: [[v]] });
-  if (mark) { try { await g('PATCH', `${w}/range(address='${a}')/format/fill`, { color: '#FFF2CC' }); } catch (e) { /* colour is only a visual hint */ } }
+  const put = async () => { await g('PATCH', `${w}/range(address='${a}')`, { values: [[v]] }); if (mark) { try { await g('PATCH', `${w}/range(address='${a}')/format/fill`, { color: '#FFF2CC' }); } catch (e) { /* colour is only a visual hint */ } } };
+  try { await put(); }
+  catch (e) {
+    if (url !== URLS.rota || !/cannot perform|protect/i.test(e.message)) throw e;
+    // the tab is locked: if it is locked WITHOUT a password, unlock it, write, and lock it again with the same options
+    let prot; try { prot = await g('GET', `${w}/protection`); } catch (e2) { throw e; }
+    if (!prot || !prot.protected) throw e;
+    try { await g('POST', `${w}/protection/unprotect`, {}); } catch (e3) { throw new Error(`The rota tab "${sheet}" is locked with a password, so the portal can't write to it. Lock it without a password (Review → Protect Sheet, leave the password empty).`); }
+    try { await put(); } finally { await g('POST', `${w}/protection/protect`, { options: prot.options || {} }); }
+  }
 }
 const PC_HEADERS = ['At', 'Change', 'Person', 'Date', 'Was', 'Now', 'By', 'Ref'];
 async function portalChange(rows) {
@@ -1653,7 +1661,7 @@ export default async function handler(req, res) {
         for (let i = 0; i < 21; i += 7) { const d = dkey(new Date(Date.now() + i * 864e5)); const w = await rotaTabFor(d).catch(() => null); if (!w || seen.has(w.name)) continue; seen.add(w.name);
           const item = { tab: w.name, date: d };
           try { item.protected = (await g('GET', `${await wsOf(URLS.rota, w.name)}/protection`)).protected; } catch (e) { item.protected = 'ERROR ' + e.message; }
-          try { const l = await rotaLocate(u.row, d, cache); const v = await readCell(URLS.rota, l.sheet, l.r, l.c); item.cell = cellAddr(l.r, l.c) + ' = ' + v; await g('PATCH', `${await wsOf(URLS.rota, l.sheet)}/range(address='${cellAddr(l.r, l.c)}')`, { values: [[v]] }); item.write = 'OK'; }
+          try { const l = await rotaLocate(u.row, d, cache); const v = await readCell(URLS.rota, l.sheet, l.r, l.c); item.cell = cellAddr(l.r, l.c) + ' = ' + v; await writeCell(URLS.rota, l.sheet, l.r, l.c, v, false); item.write = 'OK'; try { item.lockedAfter = (await g('GET', `${await wsOf(URLS.rota, l.sheet)}/protection`)).protected; } catch (e) {} }
           catch (e) { item.write = 'FAILED: ' + e.message; }
           out.weeks.push(item); }
         break; }
