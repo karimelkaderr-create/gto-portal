@@ -247,19 +247,29 @@ async function loadSwaps() { return cached('swaps', 15000.0, loadSwapsRaw); }
 async function loadSwapsRaw() { let t; try { t = await table(URLS.portal, T.swap); } catch (e) { return { headers: [], rows: [], missing: true }; }
   for (const col of ['Type', 'Written To Rota', 'Colleague Response', 'Colleague At']) if (!t.headers.includes(col)) { try { const b = await book(URLS.portal); await g('POST', `${b}/tables/${T.swap}/columns/add`, { name: col }); t = await table(URLS.portal, T.swap); } catch (e) { console.error('swap column', col, e.message); } } t.rows = t.rows.filter(r => r.ID); t.rows.forEach(r => { r['Requester Email'] = normEmail(r['Requester Email']); r['Teammate Email'] = normEmail(r['Teammate Email']); r['Requester Date'] = toKey(r['Requester Date']); r['Teammate Date'] = toKey(r['Teammate Date']); r['Submitted At'] = tsString(r['Submitted At']); }); return t; }
 async function loadTracker() { return cached('tracker', 60000.0, loadTrackerRaw); }
-async function loadTrackerRaw() {
-  const t = await table(URLS.tracker, TRACKER_TABLE); const H = t.headers; const col = n => H.find(h => h.toLowerCase() === n.toLowerCase());
-  const cN = col('Name'), cV = col('Vacation Date'), cR = col('Role'), cT = col('Leave type'), cS = col('Status'), cB = col('Requested by'), cC = col('Additional Comment');
-  t.items = t.rows.filter(r => r[cN] && String(r[cN]).trim()).map(r => {
+function trackerItems(t) { // the name column has been called both Name and Agent
+  const H = t.headers; const col = n => H.find(h => h.toLowerCase() === n.toLowerCase());
+  const cN = col('Name') || col('Agent'), cV = col('Vacation Date'), cR = col('Role'), cT = col('Leave type'), cS = col('Status'), cB = col('Requested by'), cC = col('Additional Comment');
+  if (!cN || !cV || !cS) throw new Error('The Leaves Tracker columns have changed: Name (or Agent), Vacation Date and Status are needed.');
+  return t.rows.filter(r => r[cN] && String(r[cN]).trim()).map(r => {
     const d = parseDateCell(r[cV]); let type = String(r[cT] || '').trim(); if (/^sick/i.test(type)) type = 'Sick'; const status = String(r[cS] || '').trim();
     return { _i: r._i, name: String(r[cN]), n: norm(r[cN]), date: d ? dkey(d) : null, role: String(r[cR] || '').trim(), type, status, by: String(r[cB] || ''), comment: String(r[cC] || ''), approved: /^approved/i.test(status) && !/cancel/i.test(status), pending: status === '', cancelled: /cancel|reject/i.test(status) || /cancel/i.test(type) };
   });
+}
+const nextSheet = async rx => (await sheetNames(URLS.tracker)).find(n => rx.test(n.trim()));
+async function loadTrackerRaw() {
+  const t = await table(URLS.tracker, TRACKER_TABLE); t.items = trackerItems(t);
+  try { // next year's requests have their own tab ("Requests 2027"); it is only read here, and wins over the same person and day in the main table
+    const name = await nextSheet(/^requests\s*2027$/i);
+    if (name) { const extra = trackerItems(rowsToObjects(await sheetValues(URLS.tracker, name))).filter(x => x.date).map(x => ({ ...x, _i: -1 - x._i }));
+      const seen = new Set(extra.map(x => x.n + '|' + x.date)); t.items = t.items.filter(x => !(x.date >= '2027' && seen.has(x.n + '|' + x.date))).concat(extra); }
+  } catch (e) { console.error('Requests 2027 tab', e.message); }
   return t;
 }
 async function loadBalance() { return cached('balance', 300000.0, async () => { const out = await loadBalanceRaw(); try { await addNextYearBalance(out); } catch (e) { console.error('2027 balance tab', e.message); } return out; }); }
 // Next year's balance lives in its own tab of the Leaves Tracker (named after the year, e.g. "2027"): header row with Employee / Total available / Remaining
 async function addNextYearBalance(out) {
-  const name = process.env.BALANCE_NEXT_SHEET || '2027'; const v = await sheetValues(URLS.tracker, name);
+  const name = process.env.BALANCE_NEXT_SHEET || await nextSheet(/^(balance\s*)?2027$/i); if (!name) throw new Error('no 2027 balance tab'); const v = await sheetValues(URLS.tracker, name);
   const hr = v.findIndex(r => r.some(c => /^employee$/i.test(String(c).trim())) && r.some(c => /^remaining$/i.test(String(c).trim()))); if (hr < 0) return;
   const h = v[hr].map(x => String(x ?? '').trim().toLowerCase()); const ci = n => h.indexOf(n);
   const cE = ci('employee'), cT = ci('total available') >= 0 ? ci('total available') : ci('2027 entitlement'), cR = ci('remaining'), cF = ci('can take leave from'), cEm = ci('emergency left'), cC = ci('days carried');
@@ -482,7 +492,7 @@ async function updateReq(t, r, patch) { Object.assign(r, patch); await setRow(UR
 // requests migrated from the Leaves Tracker point at their existing tracker rows, so a decision updates those rows instead of adding new ones
 async function setTrackerStatus(r, status, tr) {
   tr = tr || await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers; const col = n => H.find(h => h.toLowerCase() === n.toLowerCase());
-  const sc = col('Status'), nc = col('Name'), vc = col('Vacation Date'); if (!sc || !nc || !vc) throw new Error('The tracker is missing a Name, Vacation Date or Status column.');
+  const sc = col('Status'), nc = col('Name') || col('Agent'), vc = col('Vacation Date'); if (!sc || !nc || !vc) throw new Error('The tracker is missing a Name, Vacation Date or Status column.');
   // find the still-blank rows for this person on these days (looked up by name and date, so it still works if rows were moved)
   const hits = tr.rows.filter(x => norm(x[nc]) === norm(r.Name) && !String(x[sc] ?? '').trim() && (() => { const d = parseDateCell(x[vc]); return d && r.dateList.includes(dkey(d)); })());
   if (!hits.length) throw new Error(`No blank tracker row found for ${r.Name} on ${r.dateList.join(', ')}. Check the tracker.`);
@@ -493,14 +503,14 @@ async function writeTracker(t, r, acc, status = 'Approved ') {
   if (isTestMode(await loadSettings())) { await updateReq(t, r, { 'Written To Tracker': 'Test' }); return; } // test mode: the Leaves Tracker is left alone
   const tr = await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers;
   if (r['Leave Type'] === 'Cancellation') { // approved cancellation: the approved rows for these days become "Cancelled", so the days count again in the balance
-    if (status !== 'Approved ') return; const col = n => H.find(h => h.toLowerCase() === n); const sc = col('status'), nc = col('name'), vc = col('vacation date');
+    if (status !== 'Approved ') return; const col = n => H.find(h => h.toLowerCase() === n); const sc = col('status'), nc = col('name') || col('agent'), vc = col('vacation date');
     const hits = tr.rows.filter(x => norm(x[nc]) === norm(r.Name) && /^approved/i.test(String(x[sc] ?? '').trim()) && !/cancel/i.test(String(x[sc] ?? '')) && (() => { const d = parseDateCell(x[vc]); return d && r.dateList.includes(dkey(d)); })());
     for (const x of hits) await setTableCell(URLS.tracker, TRACKER_TABLE, x._i, H, sc, 'Cancelled');
     forget('tracker'); forget('balance'); await updateReq(t, r, { 'Written To Tracker': 'Yes' }); return;
   }
   if (status === 'Approved ' && r['Tracker Rows']) { await setTrackerStatus(r, r['Leave Type'] === 'Holiday Cancellation' ? 'Approved Cancellation' : 'Approved ', tr); await updateReq(t, r, { 'Written To Tracker': 'Yes' }); return; }
   { // rows already in the tracker for this person and these days (from an earlier decision or the old tracker): update their status instead of adding new rows
-    const col = n => H.find(h => h.toLowerCase() === n); const sc = col('status'), nc = col('name'), vc = col('vacation date');
+    const col = n => H.find(h => h.toLowerCase() === n); const sc = col('status'), nc = col('name') || col('agent'), vc = col('vacation date');
     if (sc && nc && vc) {
       const hits = tr.rows.filter(x => norm(x[nc]) === norm(r.Name) && (() => { const d = parseDateCell(x[vc]); return d && r.dateList.includes(dkey(d)); })() && (r['Tracker Rows'] || String(x[col('additional comment')] ?? '').includes(r.ID)));
       if (hits.length) { for (const x of hits) await setTableCell(URLS.tracker, TRACKER_TABLE, x._i, H, sc, status); forget('tracker'); forget('balance'); await updateReq(t, r, { 'Written To Tracker': 'Yes' }); return; }
@@ -509,7 +519,7 @@ async function writeTracker(t, r, acc, status = 'Approved ') {
   let lastFilled = -1; tr.rows.forEach(x => { if (H.some(h => x[h] !== '' && x[h] != null)) lastFilled = x._i; });
   let next = lastFilled + 1; const by = (acc.rows.find(x => x.Email === r['Submitted By']) || {})['Full Name'] || r['Submitted By'];
   for (const d of r.dateList) {
-    const vals = H.map(h => { const k = h.toLowerCase(); return k === 'date' ? dateToSerial(new Date()) : k === 'vacation date' ? dateToSerial(fromKey(d)) : k === 'name' ? r.Name : k === 'role' ? r['Tracker Role'] : k === 'requested by' ? by : k === 'leave type' ? r['Leave Type'] : k === 'status' ? status : k === 'additional comment' ? ('Portal ' + r.ID + (r.Reason ? ' – ' + r.Reason : '')) : ''; });
+    const vals = H.map(h => { const k = h.toLowerCase(); return k === 'date' ? dateToSerial(new Date()) : k === 'vacation date' ? dateToSerial(fromKey(d)) : k === 'name' || k === 'agent' ? r.Name : k === 'role' ? r['Tracker Role'] : k === 'requested by' ? by : k === 'leave type' ? r['Leave Type'] : k === 'status' ? status : k === 'additional comment' ? ('Portal ' + r.ID + (r.Reason ? ' – ' + r.Reason : '')) : ''; });
     if (next < tr.rows.length) await setRow(URLS.tracker, TRACKER_TABLE, next, vals); else await addRow(URLS.tracker, TRACKER_TABLE, vals);
     next++;
   }
@@ -564,7 +574,7 @@ async function doMigrateLeaves(u, acc, b) {
   const OVER = { zaki: 'mohamed.ahmed@gto.org.uk', 'ahmed ibrahim': 'ahmed.ibrahim@gto.org.uk', elkayal: 'amr.elkayal@gto.org.uk', dawlat: 'd.abdo@gto.org.uk' };
   const lead = r => ['Team Leader', 'Duty Manager', 'General Manager', 'HR'].includes(r['Portal Role']);
   const byPerson = nm => { const k = norm(nm); const o = OVER[String(nm || '').trim().toLowerCase()]; if (o) return act.find(r => r.Email === o); const ex = act.filter(r => nameKeys(r).includes(k) && lead(r)); if (ex.length === 1) return ex[0]; const f = act.filter(r => lead(r) && first(r['Full Name']) === first(nm)); return f.length === 1 ? f[0] : null; };
-  const rows = tr.items.filter(x => x.n && !x.status && x.date && x.date >= since).sort((a, c) => a._i - c._i);
+  const rows = tr.items.filter(x => x._i >= 0 && x.n && !x.status && x.date && x.date >= since).sort((a, c) => a._i - c._i);
   const groups = new Map(), skipped = [];
   for (const it of rows) {
     const person = act.find(r => nameKeys(r).includes(it.n)); const by = byPerson(it.by);
@@ -691,7 +701,7 @@ async function doUndoLeave(u, acc, b) {
   if (!isTestMode(await loadSettings())) {
     // put the Leaves Tracker rows for these days back to blank (pending), so the schedule stops showing them
     const tr = await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers; const col = n => H.find(h => h.toLowerCase() === n.toLowerCase());
-    const sc = col('Status'), nc = col('Name'), vc = col('Vacation Date');
+    const sc = col('Status'), nc = col('Name') || col('Agent'), vc = col('Vacation Date');
     if (sc && nc && vc) {
       const hits = tr.rows.filter(x => norm(x[nc]) === norm(r.Name) && /^(approved|rejected)$/i.test(String(x[sc] ?? '').trim()) && (() => { const d = parseDateCell(x[vc]); return d && r.dateList.includes(dkey(d)); })());
       for (const x of hits) await setTableCell(URLS.tracker, TRACKER_TABLE, x._i, H, sc, '');
@@ -744,7 +754,7 @@ async function doSyncAudit(u, acc) { // admin, read-only: what still has to reac
   }
   const rq = await loadRequestsRaw(); const tr = await table(URLS.tracker, TRACKER_TABLE); const H = tr.headers; const col = n => H.find(h => h.toLowerCase() === n);
   for (const r of rq.rows.filter(x => x.Status === 'Approved' && !/^(Yes|Test)$/.test(String(x['Written To Tracker'] || '')))) {
-    const hits = tr.rows.filter(x => norm(x[col('name')]) === norm(r.Name) && (() => { const d = parseDateCell(x[col('vacation date')]); return d && r.dateList.includes(dkey(d)); })());
+    const hits = tr.rows.filter(x => norm(x[col('name') || col('agent')]) === norm(r.Name) && (() => { const d = parseDateCell(x[col('vacation date')]); return d && r.dateList.includes(dkey(d)); })());
     out.leaves.push({ id: r.ID, who: r.Name, type: r['Leave Type'], dates: r.dateList, was: r['Written To Tracker'], inTracker: hits.map(x => `${dkey(parseDateCell(x[col('vacation date')]))} ${String(x[col('status')] ?? '').trim() || 'blank'}`) });
   }
   return out;
@@ -1694,6 +1704,7 @@ export default async function handler(req, res) {
         await tryIt('file', async () => { const f = await g('GET', item + '?$select=name,lastModifiedDateTime,lastModifiedBy,size', null, 0, true); return { name: f.name, at: f.lastModifiedDateTime, by: f.lastModifiedBy?.user?.displayName, size: f.size }; });
         await tryIt('sheets', async () => (await g('GET', bk + '/worksheets?$select=name,visibility')).value.map(w => w.name + (w.visibility === 'Visible' ? '' : ' (' + w.visibility + ')')));
         await tryIt('tables', async () => { const r = []; for (const t of (await g('GET', bk + '/tables?$select=name')).value) { let ad = ''; try { ad = (await g('GET', `${bk}/tables/${encodeURIComponent(t.name)}/range?$select=address`)).address; } catch (e) { ad = e.message; } r.push(t.name + ' ' + ad); } return r; });
+        await tryIt('leaveYearRow', async () => (await table(URLS.portal, T.set)).rows.filter(r => /LeaveYear/.test(r.Key)).map(r => r.Value));
         await tryIt('header', async () => (await table(URLS.tracker, TRACKER_TABLE)).headers);
         break; }
       case 'rotatest': { // admin: for this week and the next two, check tab protection and write a cell's own value back (changes nothing)
