@@ -114,18 +114,40 @@ async function loadRT() {
   const body = r.stream ? await new Response(r.stream).text() : typeof r.text === 'function' ? await r.text() : String(r);
   try { const o = dec(body); lastSaved = o.at || 0; return o.rt; } catch (e) { return null; }
 }
-let opsCache = null, lastSaved = 0;
+let opsCache = null, lastSaved = 0, opsPending = null, latestRT = null;
+// The key normally lives in the OPS_TOKEN environment variable (encrypted with CLIENT_SECRET, made by /api/setup), so no storage read is needed.
+// Blob is only the fallback, and holds a renewed copy written about once a week (renewStoredToken).
+function envRT() { const v = String(process.env.OPS_TOKEN || '').replace(/\s+/g, ''); if (!v) return null; try { return dec(v).rt || null; } catch (e) { console.error('OPS_TOKEN cannot be read. Run /api/setup again.'); return null; } }
+async function redeemRT(rt) {
+  const r = await fetch(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, { method: 'POST', body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: SECRET, grant_type: 'refresh_token', refresh_token: rt, scope: SCOPE }) });
+  return { ok: r.ok, status: r.status, j: await r.json() };
+}
 async function opsToken() {
   if (opsCache && opsCache.exp > Date.now() + 60e3) return opsCache.token;
-  const rt = await loadRT();
+  if (!opsPending) opsPending = fetchOpsToken().finally(() => { opsPending = null; }); // parallel calls share one read and one sign-in
+  return opsPending;
+}
+async function fetchOpsToken() {
+  const env = envRT(); let rt = env || await loadRT();
   if (!rt) throw new HttpError(503, 'The portal is not connected to the Excel files yet. The opsportal account needs to complete setup.');
-  const r = await fetch(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, { method: 'POST', body: new URLSearchParams({ client_id: CLIENT_ID, client_secret: SECRET, grant_type: 'refresh_token', refresh_token: rt, scope: SCOPE }) });
-  const j = await r.json();
+  let r = await redeemRT(rt);
+  if (!r.ok && env && r.j.error === 'invalid_grant') { const stored = await loadRT().catch(() => null); if (stored) { rt = stored; r = await redeemRT(rt); } } // the key in Vercel ran out: use the renewed copy
+  const j = r.j;
   if (!r.ok) throw new HttpError(503, 'The portal lost its connection to the Excel files (' + (j.error || r.status) + '). The opsportal account needs to run setup again.');
-  // Microsoft rotates the refresh token each time; older ones stay valid, so only store a new one once a day (keeps storage use tiny)
-  if (j.refresh_token && j.refresh_token !== rt && Date.now() - lastSaved > 24 * 3600e3) { await saveRT(j.refresh_token); lastSaved = Date.now(); }
+  latestRT = j.refresh_token || rt;
+  // without OPS_TOKEN: Microsoft rotates the refresh token each time; older ones stay valid, so only store a new one once a day
+  if (!env && j.refresh_token && j.refresh_token !== rt && Date.now() - lastSaved > 24 * 3600e3) { lastSaved = Date.now(); try { await saveRT(j.refresh_token); } catch (e) { console.error('token not stored', e.message); } }
   opsCache = { token: j.access_token, exp: Date.now() + j.expires_in * 1000 };
   return opsCache.token;
+}
+// The key in OPS_TOKEN lasts about 90 days, so keep a fresh copy in Blob. The Settings row makes this once a week for the whole portal, not per server.
+let renewCheck = 0;
+async function renewStoredToken() {
+  if (!envRT() || !latestRT || Date.now() - renewCheck < 3600e3) return; renewCheck = Date.now();
+  try {
+    const st = await loadSettings(); if (Date.now() < (+st.OpsTokenNext || 0)) return;
+    await putSetting('OpsTokenNext', Date.now() + 24 * 3600e3); await saveRT(latestRT); await putSetting('OpsTokenNext', Date.now() + 7 * 24 * 3600e3);
+  } catch (e) { console.error('token copy not renewed', e.message); }
 }
 
 /* ---------------- Graph / Excel ---------------- */
@@ -212,6 +234,7 @@ async function loadAccessRaw() {
   t.rows.forEach(r => { const tl = r['Team Leader'] ? (byName.get(norm(r['Team Leader'])) || findLeader(r['Team Leader'], t.rows)) : null; r._tl = tl ? tl['Full Name'] : (r['Team Leader'] || ''); if (!r['Manager Email'] && tl) r['Manager Email'] = tl.Email; });
   return t;
 }
+const INTERNAL_SETTINGS = ['OpsTokenNext', 'KbSeen', 'KbBackupAt', 'QaVersion']; // server bookkeeping, never sent to browsers
 async function loadSettings() { return cached('settings', 60000.0, loadSettingsRaw); }
 async function loadSettingsRaw() { const t = await table(URLS.portal, T.set); const o = { BreakMinutes: 60, EmergencyLimit: 6, LateGraceMinutes: 5, LeaveYear: new Date().getFullYear() }; t.rows.forEach(r => { if (r.Key) o[String(r.Key).trim()] = isNaN(+r.Value) ? r.Value : +r.Value; }); return o; }
 async function loadAttendance() { return cached('att', 15000.0, loadAttendanceRaw); }
@@ -299,7 +322,7 @@ async function readData(u, acc, parts) {
     else rows = acc.rows.filter(r => r.Email === u.email || (u.row['Manager Email'] && r['Manager Email'] === u.row['Manager Email'] && r['Portal Role'] === 'Agent' && !isNo(r.Active)) || (r.Email && r.Email === u.row['Manager Email'])).map(publicPerson);
     out.access = { headers: acc.headers, rows };
   }
-  if (want('settings')) out.settings = await loadSettings();
+  if (want('settings')) { out.settings = await loadSettings(); INTERNAL_SETTINGS.forEach(k => delete out.settings[k]); }
   const jobs = []; out.warnings = [];
   const safe = (label, pr) => pr.catch(e => { out.warnings.push(`${label}: ${e.message}`); });
   if (want('attendance')) jobs.push(safe('Log-ins', loadAttendance().then(t => { t.rows = (seesAll(u) || u.role === 'Team Leader') ? t.rows : t.rows.filter(r => r.Email === u.email); out.attendance = t; /* Team Leaders list every team in Agent activity, so they need everyone's log-ins to show the right status */ })));
@@ -1189,8 +1212,8 @@ async function readKbBackup() {
 }
 async function saveKbBackup(sheets) {
   try {
-    if (kbBackupAt == null) { const o = await readKbBackup(); kbBackupAt = o ? o.at : 0; }
-    if (Date.now() - kbBackupAt < 24 * 3600e3) return;
+    if (kbBackupAt == null) kbBackupAt = +(await loadSettings()).KbBackupAt || 0; // the date is in Settings, so no storage read is needed
+    if (Date.now() - kbBackupAt < 24 * 3600e3) return; kbBackupAt = Date.now(); await putSetting('KbBackupAt', kbBackupAt);
     const { put } = await blob(); const at = Date.now();
     await put(KB_BACKUP, enc({ at, sheets }), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'text/plain' }); kbBackupAt = at;
   } catch (e) { console.error('KB backup not saved', e.message); }
@@ -1327,21 +1350,21 @@ async function loadUpdates() {
 }
 const canPost = u => u.admin || ['Team Leader', 'Duty Manager', 'General Manager', 'HR', 'Quality'].includes(u.role);
 /* New offers added to the Promotions workbook by hand become an update, so everyone is notified (the normal update poll picks it up). */
-const KB_SEEN = 'kb/seen.txt'; let lastOfferCheck = 0;
+let lastOfferCheck = 0;
 async function detectNewOffers() {
   if (Date.now() - lastOfferCheck < 5 * 60e3) return; lastOfferCheck = Date.now();
   try {
     const st = await loadSettings(); if (isTestMode(st)) return;
     const kb = await loadKb(); if (kb.source !== 'live' || !kb.items.length) return;
-    const raw = await blobText(KB_SEEN); let seen = null; try { seen = raw ? new Set(dec(raw).keys) : null; } catch (e) { seen = null; }
-    const keys = kb.items.map(i => i.cat + '|' + i.name);
-    const save = async set => { const { put } = await blob(); await put(KB_SEEN, enc({ keys: [...set] }), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'text/plain' }); };
+    const hk = k => crypto.createHash('sha1').update(k).digest('hex').slice(0, 8); const keys = kb.items.map(i => hk(i.cat + '|' + i.name));
+    const seen = st.KbSeen ? new Set(String(st.KbSeen).replace(/^v1:/, '').split(',')) : null; // short hashes kept in the Settings table
+    const save = async set => putSetting('KbSeen', 'v1:' + [...set].slice(-3000).join(','));
     if (!seen) { await save(new Set(keys)); return; }   // first run: today's offers are the baseline, nobody is notified about them
-    const fresh = kb.items.filter(i => !seen.has(i.cat + '|' + i.name)); if (!fresh.length) return;
+    const fresh = kb.items.filter(i => !seen.has(hk(i.cat + '|' + i.name))); if (!fresh.length) return;
     const up = await cached('updates', 30e3, loadUpdates); const have = new Set(up.rows.map(r => norm(r.Title)));
     const pickF = (it, rx) => { const k = Object.keys(it.fields).find(x => rx.test(x)); return k ? `${k}: ${String(it.fields[k]).replace(/\s+/g, ' ').slice(0, 220)}` : ''; };
     for (const it of fresh.slice(0, 5)) {
-      seen.add(it.cat + '|' + it.name);
+      seen.add(hk(it.cat + '|' + it.name));
       if ([...have].some(h => h.includes(norm(it.name)))) continue;   // already announced through the portal
       const body = [pickF(it, /offer period|period/i), pickF(it, /discount|benefit/i), pickF(it, /booking period/i), pickF(it, /details?|description/i)].filter(Boolean).join('\n') || 'Added to the Promotions sheet. Open the offer in Updates for the details.';
       const row = { ID: 'K' + crypto.createHash('sha1').update(it.cat + '|' + it.name).digest('hex').slice(0, 10), 'Posted At': new Date().toISOString(), 'Posted By': 'promotions-sheet', 'Posted By Name': 'Promotions sheet', Title: `New ${it.cat === 'Product' ? 'product' : it.cat === 'Posh Saver' ? 'Posh Saver' : 'promotion'}: ${it.name}`.slice(0, 140), Body: body.slice(0, 1500), Category: 'Offers', Pinned: 'No', Active: 'Yes', 'Sheet Col': 'Sheet' };
@@ -1352,6 +1375,7 @@ async function detectNewOffers() {
   } catch (e) { console.error('new offer check', e.message); }
 }
 async function readUpdates() {
+  await renewStoredToken();
   await detectNewOffers();
   const up = await cached('updates', 30e3, loadUpdates);
   const st = await loadSettings();
@@ -1395,12 +1419,20 @@ async function logQuestion(u, q, type) {
 }
 /* ---------------- QA library: playbook and guides, kept in the private Blob store ---------------- */
 const QA_INDEX = 'qa/index.txt', QA_FILE = id => `qa/file-${id}.txt`;
-async function blobText(path) {
-  const { get } = await blob(); let r; try { r = await get(path, { access: 'private', useCache: false }); } catch (e) { return null; } if (!r) return null;
+async function blobText(path, strict) {
+  const { get } = await blob(); let r; try { r = await get(path, { access: 'private', useCache: false }); } catch (e) { if (strict && !/not.?found/i.test(e.name + e.message)) throw new HttpError(503, "The guides storage isn't available right now. Please try again later."); return null; } if (!r) return null;
   return r.stream ? await new Response(r.stream).text() : typeof r.text === 'function' ? await r.text() : String(r);
 }
-const loadQa = () => cached('qalib', 60e3, async () => { const t = await blobText(QA_INDEX); if (!t) return { docs: [] }; try { return dec(t); } catch (e) { return { docs: [] }; } });
-async function saveQa(lib) { const { put } = await blob(); await put(QA_INDEX, enc(lib), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'text/plain' }); forget('qalib'); }
+// read once per server and per version (QaVersion in Settings changes on every upload or delete); a failed read is retried after 15 minutes
+let qaMemo = null;
+async function loadQa(strict) {
+  const v = String((await loadSettings()).QaVersion || '0');
+  if (!strict && qaMemo && qaMemo.v === v && (qaMemo.ok || Date.now() - qaMemo.at < 15 * 60e3)) return structuredClone(qaMemo.lib);
+  let lib = { docs: [] }, ok = true;
+  try { const t = await blobText(QA_INDEX, true); if (t) lib = dec(t); } catch (e) { if (strict) throw e instanceof HttpError ? e : new HttpError(503, 'The guides list could not be read.'); ok = false; }
+  qaMemo = { v, ok, at: Date.now(), lib }; return structuredClone(lib);
+}
+async function saveQa(lib) { const { put } = await blob(); await put(QA_INDEX, enc(lib), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'text/plain' }); qaMemo = null; await putSetting('QaVersion', 'v' + Date.now()); }
 const canManageQa = u => u.admin || isQuality(u) || ['Duty Manager', 'General Manager'].includes(u.role);
 async function readQaLib(u) { const lib = await loadQa(); return { canManage: canManageQa(u), docs: lib.docs.map(d => ({ id: d.id, title: d.title, file: d.file, kind: d.kind, by: d.by, at: d.at, size: d.size, sections: d.sections })) }; }
 async function doQaUpload(u, b) {
@@ -1409,7 +1441,7 @@ async function doQaUpload(u, b) {
   const buf = Buffer.from(String(b.data || ''), 'base64'); if (buf.length < 500) bad('The file looks empty.'); if (buf.length > 3.2e6) bad('The file is over 3 MB. Please compress the images or split it.');
   let sections; try { sections = sectionsOf(name, buf); } catch (e) { bad("This file couldn't be read: " + e.message); }
   if (!sections.length) bad('No text was found in this file.');
-  const lib = await loadQa(); const title = String(b.title || '').trim().slice(0, 120) || name.replace(/\.(docx|pptx)$/i, '').replace(/[_]+/g, ' ');
+  const lib = await loadQa(true); const title = String(b.title || '').trim().slice(0, 120) || name.replace(/\.(docx|pptx)$/i, '').replace(/[_]+/g, ' ');
   const old = lib.docs.find(d => norm(d.title) === norm(title)); const id = old ? old.id : uid('G');
   const doc = { id, title, file: name, kind: /pptx$/i.test(name) ? 'Slides' : 'Guide', by: u.name, at: new Date().toISOString(), size: buf.length, sections };
   const { put } = await blob(); await put(QA_FILE(id), enc({ name, data: buf.toString('base64') }), { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'text/plain' });
@@ -1417,11 +1449,11 @@ async function doQaUpload(u, b) {
   return { ok: true, id, sections: sections.length, replaced: !!old };
 }
 async function doQaDelete(u, b) {
-  if (!canManageQa(u)) deny(); const lib = await loadQa(); lib.docs = lib.docs.filter(d => d.id !== b.id); await saveQa(lib); return { ok: true };
+  if (!canManageQa(u)) deny(); const lib = await loadQa(true); lib.docs = lib.docs.filter(d => d.id !== b.id); await saveQa(lib); return { ok: true };
 }
 async function readQaFile(u, id) {
   const lib = await loadQa(); if (!lib.docs.some(d => d.id === id)) bad('Guide not found.');
-  const t = await blobText(QA_FILE(id)); if (!t) bad('The original file is not stored.'); return dec(t);
+  const t = await blobText(QA_FILE(id), true); if (!t) bad('The original file is not stored.'); return dec(t);
 }
 const QA_STOP = new Set('the and for with from that this what when how can you your are was were not any all has have had does did who why where which into out about then than them they will would should could please need needs just get got give say said ask asks client clients agent agents offer offers promo promotion'.split(' '));
 const qaTok = s => [...new Set(String(s || '').toLowerCase().match(/[a-z0-9]{3,}/g) || [])].filter(t => !QA_STOP.has(t)).map(t => t.replace(/(ing|ed|es|s)$/, ''));
@@ -1626,8 +1658,8 @@ async function callback(req, res) {
   const idp = JSON.parse(Buffer.from(String(j.id_token).split('.')[1], 'base64url').toString());
   const who = normEmail(idp.preferred_username || idp.upn);
   if (who !== OPS) return page('Wrong account', `You signed in as ${who}. Setup must be done with ${OPS}.`);
-  await saveRT(j.refresh_token); opsCache = null;
-  page('Portal connected', `The portal can now read and write the Excel files as ${OPS}. Staff can sign in.`);
+  opsCache = null; latestRT = j.refresh_token; const code = enc({ rt: j.refresh_token, at: Date.now() }); res.setHeader('Cache-Control', 'no-store');
+  page('One step left', `Signed in as ${OPS}. Copy this code and save it in Vercel as an environment variable named <b>OPS_TOKEN</b>, then redeploy. Don't share it with anyone.</p><textarea id="c" readonly rows="6" style="width:100%;box-sizing:border-box;background:#16191E;color:#F1EDE4;border:1px solid #444;border-radius:8px;padding:10px;font:12px monospace;word-break:break-all">${code}</textarea><p><button onclick="var c=document.getElementById('c');c.select();navigator.clipboard.writeText(c.value).then(()=>{this.textContent='Copied'})" style="background:#E3B95A;color:#241A06;border:0;border-radius:8px;padding:10px 18px;font:600 15px system-ui;cursor:pointer">Copy code</button>`);
 }
 
 /* ---------------- router ---------------- */
@@ -1636,7 +1668,7 @@ export default async function handler(req, res) {
   try {
     if (route === 'setup') return await setup(req, res);
     if (route === 'callback') return await callback(req, res);
-    if (route === 'health') { const rt = await loadRT(); return res.status(200).json({ ok: true, connected: !!rt, secret: !!SECRET }); }
+    if (route === 'health') { let connected = false; try { connected = !!(await opsToken()); } catch (e) { /* reported below */ } return res.status(200).json({ ok: true, connected, key: envRT() ? 'vercel' : process.env.OPS_TOKEN ? 'unreadable' : 'storage', secret: !!SECRET }); }
     const acc = await loadAccess();
     const u = await caller(req, acc);
     const b = req.method === 'POST' ? (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {})) : {};
