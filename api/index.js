@@ -1688,6 +1688,14 @@ export default async function handler(req, res) {
       case 'closenext': out = await doCloseNext(u, acc, b); break;
       case 'rotadiag': out = await doRotaDiag(u, acc, b); break;
       case 'syncaudit': out = await doSyncAudit(u, acc, b); break;
+      case 'trackerdiag': { // admin, read-only: what the Leaves Tracker file looks like right now
+        if (!u.admin) deny('Admins only.'); const bk = await book(URLS.tracker), item = bk.replace(/\/workbook$/, ''); out = {};
+        const tryIt = async (k, fn) => { try { out[k] = await fn(); } catch (e) { out[k] = 'ERROR ' + e.message; } };
+        await tryIt('file', async () => { const f = await g('GET', item + '?$select=name,lastModifiedDateTime,lastModifiedBy,size', null, 0, true); return { name: f.name, at: f.lastModifiedDateTime, by: f.lastModifiedBy?.user?.displayName, size: f.size }; });
+        await tryIt('sheets', async () => (await g('GET', bk + '/worksheets?$select=name,visibility')).value.map(w => w.name + (w.visibility === 'Visible' ? '' : ' (' + w.visibility + ')')));
+        await tryIt('tables', async () => { const r = []; for (const t of (await g('GET', bk + '/tables?$select=name')).value) { let ad = ''; try { ad = (await g('GET', `${bk}/tables/${encodeURIComponent(t.name)}/range?$select=address`)).address; } catch (e) { ad = e.message; } r.push(t.name + ' ' + ad); } return r; });
+        await tryIt('header', async () => (await table(URLS.tracker, TRACKER_TABLE)).headers);
+        break; }
       case 'rotatest': { // admin: for this week and the next two, check tab protection and write a cell's own value back (changes nothing)
         if (!u.admin) deny('Admins only.'); out = { weeks: [] }; const cache = new Map(); const seen = new Set();
         for (let i = 0; i < 21; i += 7) { const d = dkey(new Date(Date.now() + i * 864e5)); const w = await rotaTabFor(d).catch(() => null); if (!w || seen.has(w.name)) continue; seen.add(w.name);
