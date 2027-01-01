@@ -62,10 +62,11 @@ const bad = msg => { throw new HttpError(400, msg); };
 const DAYRX = /^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+(\d{1,2})\s*\/\s*(\d{1,2})/i;
 function dateFromDM(d, m, near) { const base = near || new Date(); let best = null, bd = 1e15; for (const y of [base.getFullYear() - 1, base.getFullYear(), base.getFullYear() + 1]) { const x = new Date(y, m - 1, d); const diff = Math.abs(x - base); if (diff < bd) { bd = diff; best = x; } } return best; }
 // Tab names carry no year ("WK 02.11"). Every week tab starts on a Monday, so take the year in which that date is a Monday
-// (nearest to today); only if none is, fall back to the nearest date.
+// (nearest to today); only if none is, fall back to the nearest date. Look several years back: old tabs stay in the file, and in January
+// last year's "WK 29.12" (Monday in 2025) must not be taken for this year's 29 December and hide the real week.
 function sheetWeekStart(name, today = new Date()) {
   const m = String(name).match(/(\d{1,2})\s*\.\s*(\d{1,2})/); if (!m) return null; const d = +m[1], mo = +m[2];
-  const cands = [-1, 0, 1].map(k => new Date(today.getFullYear() + k, mo - 1, d)).filter(x => x.getMonth() === mo - 1);
+  const cands = [-6, -5, -4, -3, -2, -1, 0, 1].map(k => new Date(today.getFullYear() + k, mo - 1, d)).filter(x => x.getMonth() === mo - 1);
   const mondays = cands.filter(x => x.getDay() === 1).sort((a, b) => Math.abs(a - today) - Math.abs(b - today));
   return mondays[0] || dateFromDM(d, mo, today);
 }

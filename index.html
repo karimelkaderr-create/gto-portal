@@ -544,8 +544,9 @@ function dateFromDM(d, m, near){
 }
 function sheetWeekStart(name){
   const m = String(name).match(/(\d{1,2})\s*\.\s*(\d{1,2})/); if (!m) return null;
-  const d = dateFromDM(+m[1], +m[2], new Date());
-  return d;
+  const now = new Date(), D=+m[1], M=+m[2]; // same rule as the server: the nearest year in which this date is a Monday
+  const mon = [-6,-5,-4,-3,-2,-1,0,1].map(k=>new Date(now.getFullYear()+k, M-1, D)).filter(x=>x.getMonth()===M-1 && x.getDay()===1).sort((a,b)=>Math.abs(a-now)-Math.abs(b-now));
+  return mon[0] || dateFromDM(D, M, now);
 }
 // one letter wrong, missing, extra or two letters swapped ("Asharf" = "Ashraf")
 function tokEq(a,b){ if (a===b) return true; if (a.length<4||b.length<4||Math.abs(a.length-b.length)>1) return false;
