@@ -766,7 +766,7 @@ class Data {
   async rotaEdits(){ return { rows:[] }; }
   async overrides(){
     if (this.cache.ov) return this.cache.ov;
-    const sw = (await this.swaps()).rows.filter(r=>r.Status==='Approved' && r['Written To Rota']!=='Yes'); const acc = await this.people(); const ov = new Map();  // a swap already written into the rota must not be applied twice
+    const sw = (await this.swaps()).rows.filter(r=>r.Status==='Approved' && !/^Yes/.test(String(r['Written To Rota']||''))); const acc = await this.people(); const ov = new Map();  // a swap already written into the rota must not be applied twice
     const edits = new Map(((await this.rotaEdits()).rows||[]).map(e=>[e.Email+'|'+e.Date, e]));
     // an edit made before a swap was approved is part of what gets swapped
     const basis = async (P, date, at) => { const e = edits.get(P.Email+'|'+dkey(date)); return e && String(e['Edited At']||'') < String(at||'') ? e.Shift : (await this.baseShift(P,date)).text; };
@@ -775,6 +775,9 @@ class Data {
       const at = r['Decided At'] || '';
       for (const d of [...new Set([r['Requester Date'], r['Teammate Date']])]){
         const date = fromKey(d); const a = await basis(A,date,at), b = await basis(B,date,at);
+        // someone already typed this same-day swap into the rota by hand: the sheet shows the two shifts exchanged, so don't exchange them again
+        const c1=v=>String(v||'').toLowerCase().replace(/\s+/g,''), s1=c1(r['Requester Shift']), s2=c1(r['Teammate Shift']);
+        if (r['Requester Date']===r['Teammate Date'] && s1 && s2 && s1!==s2 && c1(a)===s2 && c1(b)===s1) continue;
         ov.set(A.Email+'|'+d, { text:b, swap:r, with:B['Full Name'], at }); ov.set(B.Email+'|'+d, { text:a, swap:r, with:A['Full Name'], at });
       }
     }
@@ -828,7 +831,7 @@ class ApiData extends Data {
     if (d.settings) this.cache.settings = d.settings;
     if (d.attendance){ d.attendance.rows.forEach(r=>r.ts=new Date(r.Timestamp)); this.cache.att = d.attendance; }
     if (d.requests) this.cache.req = d.requests;
-    if (d.swaps){ const w=d.swaps.rows.filter(r=>r['Written To Rota']==='Yes').map(r=>r.ID).sort().join(','); if (this._wrote!==undefined && w!==this._wrote) this.cache.rota=null; this._wrote=w; this.cache.sw = d.swaps; this.cache.ov = null; }
+    if (d.swaps){ const w=d.swaps.rows.filter(r=>/^Yes/.test(String(r['Written To Rota']||''))).map(r=>r.ID).sort().join(','); if (this._wrote!==undefined && w!==this._wrote) this.cache.rota=null; this._wrote=w; this.cache.sw = d.swaps; this.cache.ov = null; }
     if (d.rotaedits){ this.cache.re = d.rotaedits; this.cache.ov = null; }
     if (d.aux) this.cache.aux = d.aux;
     if (d.notices) this.cache.nt = d.notices;
